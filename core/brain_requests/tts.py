@@ -6,6 +6,7 @@ to the next model and retries across the keys.
 
 Returns a Gentle-shaped dict {"transcript": text, "words": [...]}.
 """
+import base64
 import json
 import os
 import re
@@ -18,11 +19,11 @@ from utils.env import load_env
 
 load_env()
 
-# Highest-priority model first, then lower-tier models
+# Highest-priority model first, then lower-tier / fallback models (no image models)
 MODEL_PRIORITY: List[str] = [
+    "gemini-3.5-flash-lite",
     "gemini-2.5-pro-preview-tts",
     "gemini-2.5-flash-preview-tts",
-    "gemini-2.5-flash",
 ]
 
 
@@ -71,7 +72,12 @@ def _is_retryable_error(status_code: Optional[int], message: str) -> bool:
     return any(m in low for m in retry_markers)
 
 
-def _pcm_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1, bits_per_sample: int = 16) -> bytes:
+def _pcm_to_wav_bytes(
+    pcm_bytes: bytes,
+    sample_rate: int = 24000,
+    channels: int = 1,
+    bits_per_sample: int = 16,
+) -> bytes:
     byte_rate = sample_rate * channels * (bits_per_sample // 8)
     block_align = channels * (bits_per_sample // 8)
     data_size = len(pcm_bytes)
@@ -173,8 +179,6 @@ def _call_gemini_tts(api_key: str, model_name: str, text: str, voice_name: str) 
         for part in parts:
             inline = part.get("inlineData") or part.get("inline_data")
             if inline and inline.get("data"):
-                import base64
-
                 raw = base64.b64decode(inline["data"])
                 mime = (inline.get("mimeType") or inline.get("mime_type") or "audio/L16;rate=24000").lower()
                 if "pcm" in mime or "l16" in mime:
@@ -186,6 +190,30 @@ def _call_gemini_tts(api_key: str, model_name: str, text: str, voice_name: str) 
     raise RuntimeError("No audio returned in Gemini response.")
 
 
+def _collect_models(model_id: Optional[str] = None) -> List[str]:
+    models: List[str] = []
+    for candidate in (
+        model_id,
+        os.environ.get("GEMINI_TTS_MODEL", ""),
+        os.environ.get("GEMINI_MODEL", ""),
+    ):
+        if candidate and candidate.strip() and candidate.strip() not in models:
+            models.append(candidate.strip())
+
+    fallback_env = os.environ.get("GEMINI_FALLBACK_MODELS", "")
+    if fallback_env:
+        for part in fallback_env.replace("\n", ",").split(","):
+            m = part.strip()
+            if m and m not in models:
+                models.append(m)
+
+    for m in MODEL_PRIORITY:
+        if m not in models:
+            models.append(m)
+
+    return models
+
+
 def synthesize(text: str, out_mp3: str, voice_id: Optional[str] = None, model_id: Optional[str] = None) -> dict:
     """Synthesize narration audio using Model-First, Key-Second fallback across up to 5 keys."""
     api_keys = get_gemini_api_keys()
@@ -195,13 +223,7 @@ def synthesize(text: str, out_mp3: str, voice_id: Optional[str] = None, model_id
         )
 
     voice_name = voice_id or os.environ.get("GEMINI_TTS_VOICE", "Puck")
-
-    models: List[str] = []
-    if model_id and model_id.strip():
-        models.append(model_id.strip())
-    for m in MODEL_PRIORITY:
-        if m not in models:
-            models.append(m)
+    models = _collect_models(model_id=model_id)
 
     audio_bytes: Optional[bytes] = None
     last_error: Optional[Exception] = None
