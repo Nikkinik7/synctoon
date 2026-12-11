@@ -11,6 +11,8 @@ on:
         description: "Output video name (without .mp4)"
         required: false
         default: "automated_video"
+  repository_dispatch:
+    types: [generate_story_video]
 
 jobs:
   build-and-upload:
@@ -18,6 +20,26 @@ jobs:
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
+
+      - name: Prepare story script file
+        id: prep_script
+        env:
+          PAYLOAD_STORY: ${{ github.event.client_payload.story }}
+          PAYLOAD_TITLE: ${{ github.event.client_payload.video_name }}
+          INPUT_SCRIPT_PATH: ${{ github.event.inputs.script_path }}
+          INPUT_VIDEO_NAME: ${{ github.event.inputs.video_name }}
+        run: |
+          mkdir -p core/stories
+          if [ -n "$PAYLOAD_STORY" ]; then
+            SAFE_NAME="${PAYLOAD_TITLE:-telegram_story_$(date +%Y%m%d_%H%M%S)}"
+            SAFE_NAME=$(echo "$SAFE_NAME" | tr -cs 'A-Za-z0-9_-' '_')
+            printf "%s\n" "$PAYLOAD_STORY" > "core/stories/${SAFE_NAME}.txt"
+            echo "script_rel=stories/${SAFE_NAME}.txt" >> "$GITHUB_OUTPUT"
+            echo "video_name=$SAFE_NAME" >> "$GITHUB_OUTPUT"
+          else
+            echo "script_rel=${INPUT_SCRIPT_PATH:-../example/story/story-1.txt}" >> "$GITHUB_OUTPUT"
+            echo "video_name=${INPUT_VIDEO_NAME:-automated_video}" >> "$GITHUB_OUTPUT"
+          fi
 
       - name: Install system dependencies (ffmpeg & fonts)
         run: |
@@ -32,7 +54,7 @@ jobs:
       - name: Install Python dependencies
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt google-api-python-client google-auth
+          pip install -r requirements.txt google-api-python-client google-auth requests
 
       - name: Run animation & audio pipeline
         env:
@@ -51,7 +73,15 @@ jobs:
         run: |
           mkdir -p core/video_frames core/videos
           cd core
-          python create_animation.py --script "../${{ github.event.inputs.script_path }}" -n "${{ github.event.inputs.video_name }}"
+          SCRIPT_ARG="${{ steps.prep_script.outputs.script_rel }}"
+          if [[ "$SCRIPT_ARG" != /* && "$SCRIPT_ARG" != ../* ]]; then
+            if [ -f "$SCRIPT_ARG" ]; then
+              SCRIPT_ARG="$SCRIPT_ARG"
+            elif [ -f "../$SCRIPT_ARG" ]; then
+              SCRIPT_ARG="../$SCRIPT_ARG"
+            fi
+          fi
+          python create_animation.py --script "$SCRIPT_ARG" -n "${{ steps.prep_script.outputs.video_name }}"
 
       - name: Upload generated MP4 artifact
         uses: actions/upload-artifact@v4
