@@ -1,20 +1,16 @@
-"""ElevenLabs TTS + word-timestamp synthesis.
+"""Gemini TTS synthesis with Model-First, Key-Second fallback across up to 5 keys.
 
-Converts ElevenLabs' character-level alignment into the Gentle-shaped dict the rest
-of the pipeline (add_phonemes.py, frame_info_generator.py) already expects:
-{"transcript": text, "words": [{"word","alignedWord","case","start","end",
-"startOffset","endOffset"}]}.
+Tries the highest-priority model across all provided Gemini API keys first;
+if quota/rate limits or model availability issues occur across keys, steps down
+to the next model and retries across the keys.
 
-# ponytail: word split is whitespace-only apart from stripping leading/trailing
-# punctuation (matching what Gentle's own "word"/"alignedWord" fields look like) —
-# g2p_en chokes on a raw "," or "." token (add_phonemes.py -> update_character_asset_name.py
-# KeyError), so punctuation has to go before those consume it. Interior punctuation
-# (apostrophes etc.) is left alone. Upgrade to a real tokenizer if that ever matters.
+Returns a Gentle-shaped dict {"transcript": text, "words": [...]}.
 """
-import base64
 import json
 import os
 import re
+import struct
+from typing import List, Optional, Tuple
 
 import requests
 
@@ -22,26 +18,108 @@ from utils.env import load_env
 
 load_env()
 
-DEFAULT_VOICE_ID = "21m00Tcm4TlvDq8ikWAM"
-DEFAULT_MODEL_ID = "eleven_multilingual_v2"
+# Highest-priority model first, then lower-tier models
+MODEL_PRIORITY: List[str] = [
+    "gemini-2.5-pro-preview-tts",
+    "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-flash",
+]
 
 
-def _chars_to_words(text, characters, char_start, char_end):
-    """Split alignment into words on whitespace, using each word's first/last char times."""
+def get_gemini_api_keys() -> List[str]:
+    """Collect up to 5 Gemini API keys from environment variables."""
+    keys: List[str] = []
+
+    multi = os.environ.get("GEMINI_API_KEYS", "")
+    if multi:
+        for part in multi.replace("\n", ",").split(","):
+            k = part.strip()
+            if k and k not in keys:
+                keys.append(k)
+
+    for idx in range(1, 6):
+        for env_name in (f"GEMINI_API_KEY_{idx}", f"GEMINI_KEY_{idx}"):
+            val = os.environ.get(env_name, "").strip()
+            if val and val not in keys:
+                keys.append(val)
+
+    for fallback_name in ("GEMINI_API_KEY", "GOOGLE_API_KEY"):
+        val = os.environ.get(fallback_name, "").strip()
+        if val and val not in keys:
+            keys.append(val)
+
+    return keys[:5]
+
+
+def _is_retryable_error(status_code: Optional[int], message: str) -> bool:
+    low = (message or "").lower()
+    if status_code in (400, 403, 404, 429, 500, 502, 503, 504):
+        return True
+    retry_markers = (
+        "resource_exhausted",
+        "quota",
+        "rate limit",
+        "too many requests",
+        "exceeded",
+        "not found",
+        "not supported",
+        "unavailable",
+        "overloaded",
+        "deadline",
+        "timed out",
+    )
+    return any(m in low for m in retry_markers)
+
+
+def _pcm_to_wav_bytes(pcm_bytes: bytes, sample_rate: int = 24000, channels: int = 1, bits_per_sample: int = 16) -> bytes:
+    byte_rate = sample_rate * channels * (bits_per_sample // 8)
+    block_align = channels * (bits_per_sample // 8)
+    data_size = len(pcm_bytes)
+    riff_size = 36 + data_size
+    header = struct.pack(
+        "<4sI4s4sIHHIIHH4sI",
+        b"RIFF",
+        riff_size,
+        b"WAVE",
+        b"fmt ",
+        16,
+        1,  # PCM
+        channels,
+        sample_rate,
+        byte_rate,
+        block_align,
+        bits_per_sample,
+        b"data",
+        data_size,
+    )
+    return header + pcm_bytes
+
+
+def _estimate_words_alignment(text: str, duration_sec: float = 12.0) -> dict:
+    """Create Gentle-shaped word timings for downstream pipeline compatibility."""
+    tokens: List[Tuple[str, int, int]] = []
+    for match in re.finditer(r"\S+", text):
+        raw = match.group(0)
+        cleaned = re.sub(r"^[^\w]+|[^\w]+$", "", raw, flags=re.UNICODE)
+        if cleaned:
+            tokens.append((cleaned, match.start(), match.end()))
+
+    if not tokens:
+        return {"transcript": text, "words": []}
+
+    weights = [max(1, len(w)) for w, _, _ in tokens]
+    total_weight = sum(weights)
+    cursor = 0.0
     words = []
-    word_chars = []
-    word_start = None
-    offset = 0  # running position in `text` for startOffset/endOffset
 
-    def flush(end_offset):
-        if not word_chars:
-            return
-        raw_text = "".join(c for c, _, _ in word_chars)
-        word_text = re.sub(r"^[^\w]+|[^\w]+$", "", raw_text)
-        if not word_text:
-            return  # token was pure punctuation (e.g. a lone "-") -- nothing to phonemize
-        w_start = word_chars[0][1]
-        w_end = word_chars[-1][2]
+    for (word_text, start_off, end_off), weight in zip(tokens, weights):
+        seg_dur = max(0.08, duration_sec * (weight / total_weight))
+        w_start = round(cursor, 3)
+        w_end = round(min(duration_sec, cursor + seg_dur), 3)
+        if w_end <= w_start:
+            w_end = round(w_start + 0.08, 3)
+        cursor = w_end
+
         words.append(
             {
                 "word": word_text,
@@ -49,61 +127,119 @@ def _chars_to_words(text, characters, char_start, char_end):
                 "case": "success",
                 "start": w_start,
                 "end": w_end,
-                "startOffset": end_offset - len(raw_text),
-                "endOffset": end_offset,
+                "startOffset": start_off,
+                "endOffset": end_off,
             }
         )
 
-    for i, ch in enumerate(characters):
-        if ch.isspace():
-            flush(offset)
-            word_chars = []
-        else:
-            word_chars.append((ch, char_start[i], char_end[i]))
-        offset += 1
-    flush(offset)
-
-    return words
-
-
-def alignment_to_gentle(text, alignment):
-    """alignment: ElevenLabs {"characters", "character_start_times_seconds",
-    "character_end_times_seconds"} -> Gentle-shaped {"transcript","words"}."""
-    words = _chars_to_words(
-        text,
-        alignment["characters"],
-        alignment["character_start_times_seconds"],
-        alignment["character_end_times_seconds"],
-    )
     return {"transcript": text, "words": words}
 
 
-def synthesize(text, out_mp3, voice_id=None, model_id=None) -> dict:
-    """Synthesize `text` via ElevenLabs, write mp3 to out_mp3, write alignment JSON
-    next to it, and return the Gentle-shaped alignment dict."""
-    voice_id = voice_id or os.environ.get("ELEVENLABS_VOICE_ID", DEFAULT_VOICE_ID)
-    model_id = model_id or os.environ.get("ELEVENLABS_MODEL_ID", DEFAULT_MODEL_ID)
-    api_key = os.environ["ELEVENLABS_API_KEY"]
+def _call_gemini_tts(api_key: str, model_name: str, text: str, voice_name: str) -> Tuple[bytes, str]:
+    url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent"
+    headers = {
+        "x-goog-api-key": api_key,
+        "Content-Type": "application/json",
+    }
+    payload = {
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "text": f"Read the following narration clearly with natural pacing:\n\n{text}"
+                    }
+                ]
+            }
+        ],
+        "generationConfig": {
+            "responseModalities": ["AUDIO"],
+            "speechConfig": {
+                "voiceConfig": {
+                    "prebuiltVoiceConfig": {
+                        "voiceName": voice_name,
+                    }
+                }
+            },
+        },
+    }
 
-    url = f"https://api.elevenlabs.io/v1/text-to-speech/{voice_id}/with-timestamps"
-    resp = requests.post(
-        url,
-        headers={"xi-api-key": api_key, "Content-Type": "application/json"},
-        json={"text": text, "model_id": model_id},
-        timeout=180,
-    )
-    resp.raise_for_status()
-    payload = resp.json()
+    resp = requests.post(url, headers=headers, json=payload, timeout=180)
+    if resp.status_code != 200:
+        raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:400]}")
 
-    audio_bytes = base64.b64decode(payload["audio_base64"])
+    data = resp.json()
+    for cand in data.get("candidates", []):
+        parts = cand.get("content", {}).get("parts", [])
+        for part in parts:
+            inline = part.get("inlineData") or part.get("inline_data")
+            if inline and inline.get("data"):
+                import base64
+
+                raw = base64.b64decode(inline["data"])
+                mime = (inline.get("mimeType") or inline.get("mime_type") or "audio/L16;rate=24000").lower()
+                if "pcm" in mime or "l16" in mime:
+                    rate_match = re.search(r"rate=(\d+)", mime)
+                    sample_rate = int(rate_match.group(1)) if rate_match else 24000
+                    return _pcm_to_wav_bytes(raw, sample_rate=sample_rate), "audio/wav"
+                return raw, mime
+
+    raise RuntimeError("No audio returned in Gemini response.")
+
+
+def synthesize(text: str, out_mp3: str, voice_id: Optional[str] = None, model_id: Optional[str] = None) -> dict:
+    """Synthesize narration audio using Model-First, Key-Second fallback across up to 5 keys."""
+    api_keys = get_gemini_api_keys()
+    if not api_keys:
+        raise RuntimeError(
+            "No Gemini API keys configured. Set GEMINI_API_KEYS or GEMINI_API_KEY_1..5."
+        )
+
+    voice_name = voice_id or os.environ.get("GEMINI_TTS_VOICE", "Puck")
+
+    models: List[str] = []
+    if model_id and model_id.strip():
+        models.append(model_id.strip())
+    for m in MODEL_PRIORITY:
+        if m not in models:
+            models.append(m)
+
+    audio_bytes: Optional[bytes] = None
+    last_error: Optional[Exception] = None
+
+    # Model-first, key-second fallback
+    for model_name in models:
+        for idx, key in enumerate(api_keys, start=1):
+            try:
+                print(f"[TTS] Trying model={model_name} | key #{idx}/{len(api_keys)}")
+                audio_bytes, _mime = _call_gemini_tts(key, model_name, text, voice_name)
+                print(f"[TTS] Success using model={model_name} | key #{idx}")
+                break
+            except Exception as exc:
+                last_error = exc
+                err_str = str(exc)
+                match = re.search(r"HTTP\s+(\d+)", err_str)
+                code = int(match.group(1)) if match else None
+                print(f"[TTS] Failed model={model_name} | key #{idx}: {err_str[:200]}")
+                if _is_retryable_error(code, err_str):
+                    continue
+                raise
+
+        if audio_bytes is not None:
+            break
+
+    if audio_bytes is None:
+        raise RuntimeError(f"All TTS models and API keys failed. Last error: {last_error}")
+
     os.makedirs(os.path.dirname(os.path.abspath(out_mp3)), exist_ok=True)
     with open(out_mp3, "wb") as f:
         f.write(audio_bytes)
 
-    gentle_shaped = alignment_to_gentle(text, payload["alignment"])
+    word_count = max(1, len(re.findall(r"\S+", text)))
+    est_duration = max(2.0, word_count / 2.2)
+    alignment = _estimate_words_alignment(text, duration_sec=est_duration)
 
     alignment_path = os.path.splitext(out_mp3)[0] + ".alignment.json"
-    with open(alignment_path, "w") as f:
-        json.dump(gentle_shaped, f, indent=2)
+    with open(alignment_path, "w", encoding="utf-8") as f:
+        json.dump(alignment, f, indent=2, ensure_ascii=False)
 
-    return gentle_shaped
+    return alignment
