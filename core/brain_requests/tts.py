@@ -2,7 +2,8 @@
 
 Tries the highest-priority model across all provided Gemini API keys first;
 if quota/rate limits or model availability issues occur across keys, steps down
-to the next model and retries across the keys.
+to the next model and retries across the keys. Also automatically falls back
+across voices if a voice name is empty or rejected.
 
 Returns a Gentle-shaped dict {"transcript": text, "words": [...]}.
 """
@@ -24,6 +25,16 @@ MODEL_PRIORITY: List[str] = [
     "gemini-3.5-flash-lite",
     "gemini-2.5-pro-preview-tts",
     "gemini-2.5-flash-preview-tts",
+]
+
+# Automatic voice fallback list (tries available voices if none specified or rejected)
+VOICE_FALLBACK_LIST: List[str] = [
+    "Puck",
+    "Aoede",
+    "Charon",
+    "Kore",
+    "Fenrir",
+    "Leda",
 ]
 
 
@@ -68,6 +79,9 @@ def _is_retryable_error(status_code: Optional[int], message: str) -> bool:
         "overloaded",
         "deadline",
         "timed out",
+        "empty voice name",
+        "invalid argument",
+        "voice",
     )
     return any(m in low for m in retry_markers)
 
@@ -214,6 +228,19 @@ def _collect_models(model_id: Optional[str] = None) -> List[str]:
     return models
 
 
+def _collect_voices(voice_id: Optional[str] = None) -> List[str]:
+    voices: List[str] = []
+    for candidate in (voice_id, os.environ.get("GEMINI_TTS_VOICE", "")):
+        if candidate and candidate.strip() and candidate.strip() not in voices:
+            voices.append(candidate.strip())
+
+    for v in VOICE_FALLBACK_LIST:
+        if v not in voices:
+            voices.append(v)
+
+    return voices
+
+
 def synthesize(text: str, out_mp3: str, voice_id: Optional[str] = None, model_id: Optional[str] = None) -> dict:
     """Synthesize narration audio using Model-First, Key-Second fallback across up to 5 keys."""
     api_keys = get_gemini_api_keys()
@@ -222,35 +249,37 @@ def synthesize(text: str, out_mp3: str, voice_id: Optional[str] = None, model_id
             "No Gemini API keys configured. Set GEMINI_API_KEYS or GEMINI_API_KEY_1..5."
         )
 
-    voice_name = voice_id or os.environ.get("GEMINI_TTS_VOICE", "Puck")
+    voices = _collect_voices(voice_id=voice_id)
     models = _collect_models(model_id=model_id)
 
     audio_bytes: Optional[bytes] = None
     last_error: Optional[Exception] = None
 
-    # Model-first, key-second fallback
+    # Model-first, key-second, and automatic voice fallback
     for model_name in models:
-        for idx, key in enumerate(api_keys, start=1):
-            try:
-                print(f"[TTS] Trying model={model_name} | key #{idx}/{len(api_keys)}")
-                audio_bytes, _mime = _call_gemini_tts(key, model_name, text, voice_name)
-                print(f"[TTS] Success using model={model_name} | key #{idx}")
+        for voice_name in voices:
+            for idx, key in enumerate(api_keys, start=1):
+                try:
+                    print(f"[TTS] Trying model={model_name} | voice={voice_name} | key #{idx}/{len(api_keys)}")
+                    audio_bytes, _mime = _call_gemini_tts(key, model_name, text, voice_name)
+                    print(f"[TTS] Success using model={model_name} | voice={voice_name} | key #{idx}")
+                    break
+                except Exception as exc:
+                    last_error = exc
+                    err_str = str(exc)
+                    match = re.search(r"HTTP\s+(\d+)", err_str)
+                    code = int(match.group(1)) if match else None
+                    print(f"[TTS] Failed model={model_name} | voice={voice_name} | key #{idx}: {err_str[:200]}")
+                    if _is_retryable_error(code, err_str):
+                        continue
+                    raise
+            if audio_bytes is not None:
                 break
-            except Exception as exc:
-                last_error = exc
-                err_str = str(exc)
-                match = re.search(r"HTTP\s+(\d+)", err_str)
-                code = int(match.group(1)) if match else None
-                print(f"[TTS] Failed model={model_name} | key #{idx}: {err_str[:200]}")
-                if _is_retryable_error(code, err_str):
-                    continue
-                raise
-
         if audio_bytes is not None:
             break
 
     if audio_bytes is None:
-        raise RuntimeError(f"All TTS models and API keys failed. Last error: {last_error}")
+        raise RuntimeError(f"All TTS models, voices, and API keys failed. Last error: {last_error}")
 
     os.makedirs(os.path.dirname(os.path.abspath(out_mp3)), exist_ok=True)
     with open(out_mp3, "wb") as f:
