@@ -1,1 +1,60 @@
+name: Automated Narration Video & YouTube Upload
 
+on:
+  workflow_dispatch:
+    inputs:
+      script_path:
+        description: "Path to script .txt file inside repo"
+        required: true
+        default: "example/story/story-1.txt"
+      video_name:
+        description: "Output video name (without .mp4)"
+        required: false
+        default: "automated_video"
+
+jobs:
+  build-and-upload:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Install system dependencies (ffmpeg & fonts)
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core fonts-smc libgl1
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt google-api-python-client google-auth
+
+      - name: Run animation & audio pipeline
+        env:
+          LLM_PROVIDER: gemini
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
+          GEMINI_TTS_VOICE: ${{ secrets.GEMINI_TTS_VOICE }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          YOUTUBE_PRIVACY_STATUS: unlisted
+        run: |
+          mkdir -p core/video_frames core/videos
+          cd core
+          python create_animation.py --script "../${{ github.event.inputs.script_path }}" -n "${{ github.event.inputs.video_name }}"
+
+      - name: Upload generated MP4 artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: generated-video
+          path: core/videos/*.mp4
