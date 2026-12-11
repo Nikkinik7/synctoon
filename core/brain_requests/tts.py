@@ -1,9 +1,8 @@
 """Gemini TTS synthesis with Model-First, Key-Second fallback across up to 5 keys.
 
 Tries the highest-priority model across all provided Gemini API keys first;
-if quota/rate limits or model availability issues occur across keys, steps down
-to the next model and retries across the keys. Also automatically falls back
-across voices if a voice name is empty or rejected.
+if quota/rate limits, missing audio, or model availability issues occur across
+keys, steps down to the next model/voice and retries across the keys.
 
 Returns a Gentle-shaped dict {"transcript": text, "words": [...]}.
 """
@@ -20,11 +19,11 @@ from utils.env import load_env
 
 load_env()
 
-# Highest-priority model first, then lower-tier / fallback models (no image models)
+# Dedicated TTS models first, followed by env overrides and fallbacks (no image models)
 MODEL_PRIORITY: List[str] = [
-    "gemini-3.5-flash-lite",
-    "gemini-2.5-pro-preview-tts",
     "gemini-2.5-flash-preview-tts",
+    "gemini-2.5-pro-preview-tts",
+    "gemini-3.5-flash-lite",
 ]
 
 # Automatic voice fallback list (tries available voices if none specified or rejected)
@@ -68,6 +67,7 @@ def _is_retryable_error(status_code: Optional[int], message: str) -> bool:
     if status_code in (400, 403, 404, 429, 500, 502, 503, 504):
         return True
     retry_markers = (
+        "no audio",
         "resource_exhausted",
         "quota",
         "rate limit",
