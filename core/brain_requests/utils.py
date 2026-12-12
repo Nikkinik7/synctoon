@@ -6,19 +6,22 @@ from typing import Any, Callable, Dict, Optional, Tuple, Type
 def retry(
     func: Optional[Callable[..., Any]] = None,
     *,
+    max_attempts: Optional[int] = None,
     retries: int = 3,
     delay: float = 1.0,
     backoff: float = 2.0,
     exceptions: Tuple[Type[BaseException], ...] = (Exception,),
+    **_: Any,
 ) -> Any:
-    """Retry decorator supporting both @retry and @retry(retries=..., delay=...)."""
+    """Retry decorator supporting @retry, @retry(...), max_attempts, and retries."""
 
     def decorator(target_func: Callable[..., Any]) -> Callable[..., Any]:
         @wraps(target_func)
         def wrapper(*args: Any, **kwargs: Any) -> Any:
-            current_delay = delay
+            current_delay = float(delay)
             last_exc: Optional[BaseException] = None
-            attempts = max(1, int(retries))
+            raw_attempts = max_attempts if max_attempts is not None else retries
+            attempts = max(1, int(raw_attempts))
 
             for attempt in range(1, attempts + 1):
                 try:
@@ -28,7 +31,7 @@ def retry(
                     if attempt >= attempts:
                         raise
                     time.sleep(max(0.0, current_delay))
-                    current_delay *= max(1.0, backoff)
+                    current_delay *= max(1.0, float(backoff))
 
             if last_exc is not None:
                 raise last_exc
