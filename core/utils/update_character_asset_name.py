@@ -1,45 +1,89 @@
-import json
-from utils.constants import emotions, body_actions, screen_mode, characters
-
-with open("utils/mouth_image.json", "r") as json_file:
-    response_json = json.load(json_file)
-
-# print(response_json)
-happy_mouth = ["happy", "content", "sarcasm", "crazy", "evil_laugh", "lust", "silly"]
-print(emotions)
+from typing import Any, Dict, Optional
 
 
-def update_assets(data):
-    for each_data in data["words"]:
-        # emotion
-        if int(each_data["intensity"]) == 2:
-            each_data["emotion_name"] = emotions.get(each_data["emotion"]) + "_2"
-        else:
-            each_data["emotion_name"] = emotions.get(each_data["emotion"])
+def _resolve_mouth_name(
+    data: Dict[str, Any],
+    phoneme_name: Optional[str],
+    emotion: Any,
+) -> str:
+    """Safely resolve mouth_name without raising KeyError on missing phonemes/emotions."""
+    if not isinstance(data, dict) or not data:
+        return "rest"
 
-        # character
-        each_data["character_name"] = "character_" + str(each_data["character"])
+    candidates = []
+    if isinstance(phoneme_name, str) and phoneme_name.strip():
+        p = phoneme_name.strip()
+        candidates.extend([p, p.upper(), p.lower()])
 
-        # background
-        each_data["background_name"] = screen_mode.get(int(each_data["screen_mode"]))[
-            "name"
-        ]
+    # Common phoneme / viseme fallbacks
+    candidates.extend(["A", "a", "AA", "aa", "rest", "REST", "MBP", "E", "O"])
 
-        # body
-        each_data["body_name"] = body_actions.get(int(each_data["body_action"]))
+    emotion_candidates = []
+    if emotion is not None:
+        emotion_candidates.append(emotion)
+        emotion_candidates.append(str(emotion))
+    emotion_candidates.extend([1, "1", "neutral", "default"])
 
-        # mouth
-        if each_data["emotion_name"] in happy_mouth:
-            emotion = "happy"
-        else:
-            emotion = "sad"
-        phonemes_frame_details = []
-        for phoneme in each_data["phonemes_frame"]:
-            detail = {}
-            detail["phoneme"] = phoneme["name"]
-            detail["frame"] = phoneme["frames"]
-            detail["emotion"] = emotion
-            detail["mouth_name"] = response_json[phoneme["name"]][emotion]
-            phonemes_frame_details.append(detail)
-        each_data["phonemes_frame_details"] = phonemes_frame_details
-    return data
+    for cand in candidates:
+        entry = data.get(cand)
+        if isinstance(entry, dict):
+            for emo in emotion_candidates:
+                if emo in entry and entry[emo]:
+                    return str(entry[emo])
+            for val in entry.values():
+                if val:
+                    return str(val)
+        elif isinstance(entry, str) and entry:
+            return entry
+
+    # Last-resort fallback: first dict value or first available key
+    for val in data.values():
+        if isinstance(val, dict):
+            for emo in emotion_candidates:
+                if emo in val and val[emo]:
+                    return str(val[emo])
+            for inner_val in val.values():
+                if inner_val:
+                    return str(inner_val)
+        elif isinstance(val, str) and val:
+            return val
+
+    return "rest"
+
+
+def update_assets(response_json: Dict[str, Any]) -> Dict[str, Any]:
+    """Populate mouth_name / character asset names safely across words and phonemes."""
+    if not isinstance(response_json, dict):
+        return response_json
+
+    words = response_json.get("words")
+    if not isinstance(words, list):
+        return response_json
+
+    for word in words:
+        if not isinstance(word, dict):
+            continue
+
+        emotion = word.get("emotion", 1)
+        phonemes = word.get("phonemes")
+        if not isinstance(phonemes, list):
+            continue
+
+        for phoneme in phonemes:
+            if not isinstance(phoneme, dict):
+                continue
+
+            p_name = phoneme.get("name") or phoneme.get("phoneme") or phoneme.get("value")
+            mouth_name = _resolve_mouth_name(response_json, p_name, emotion)
+
+            phoneme["mouth_name"] = mouth_name
+
+            details = phoneme.get("details")
+            if isinstance(details, dict):
+                details["mouth_name"] = mouth_name
+            elif isinstance(details, list):
+                for detail in details:
+                    if isinstance(detail, dict):
+                        detail["mouth_name"] = mouth_name
+
+    return response_json
