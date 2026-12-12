@@ -86,10 +86,7 @@ jobs:
           fi
           echo "Using script: $SCRIPT_ARG | video_name: ${{ steps.prep_script.outputs.video_name }}"
           ls -la "$SCRIPT_ARG" || true
-          python -u create_animation.py --script "$SCRIPT_ARG" -n "${{ steps.prep_script.outputs.video_name }}" || {
-            echo "=== Running core.py directly to print full traceback ==="
-            python -u core.py --script "$SCRIPT_ARG" || true
-            exit 1
+                    python -u create_animation.py --script "$SCRIPT_ARG" -n "${{ steps.prep_script.outputs.video_name }}"
           }
 
       - name: Upload generated MP4 artifact
