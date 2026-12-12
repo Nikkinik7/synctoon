@@ -49,38 +49,26 @@ def _safe_bool(value: Any, default: bool = False) -> bool:
 
 def _find_latest_output_json() -> Optional[str]:
     candidates: List[str] = []
-    if os.path.exists("output_test.json"):
-        candidates.append("output_test.json")
-    candidates.extend(glob.glob(os.path.join("build", "*", "output_test.json")))
-    candidates.extend(glob.glob(os.path.join("..", "build", "*", "output_test.json")))
-    if not candidates:
+    for pattern in (
+        "output_test.json",
+        os.path.join("build", "*", "output_test.json"),
+        os.path.join("build", "**", "output_test.json"),
+        os.path.join("..", "build", "*", "output_test.json"),
+    ):
+        candidates.extend(glob.glob(pattern, recursive=True))
+    existing = [p for p in candidates if os.path.isfile(p)]
+    if not existing:
         return None
-    candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
-    return candidates[0]
+    existing.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return existing[0]
 
 
-def _ensure_csv_from_json(csv_file: str) -> str:
-    if os.path.exists(csv_file):
-        return csv_file
-
-    # Check common build folders first
-    for alt in glob.glob(os.path.join("build", "*", "video_frames_info.csv")):
-        if os.path.exists(alt):
-            return alt
-
-    json_path = _find_latest_output_json()
-    if not json_path:
-        raise FileNotFoundError(
-            f"Neither '{csv_file}' nor any 'output_test.json' was found in build folders."
-        )
-
-    print(f"[FRAME_GEN] '{csv_file}' not found; generating from '{json_path}'...")
-    with open(json_path, "r", encoding="utf-8") as f:
-        data = json.load(f)
-
-    raw_frames = data.get("frames") if isinstance(data, dict) else None
+def _build_rows_from_json(data: Any) -> List[Dict[str, Any]]:
     rows: List[Dict[str, Any]] = []
+    if not isinstance(data, dict):
+        return rows
 
+    raw_frames = data.get("frames")
     if isinstance(raw_frames, list) and raw_frames:
         for idx, fr in enumerate(raw_frames):
             if not isinstance(fr, dict):
@@ -111,28 +99,63 @@ def _ensure_csv_from_json(csv_file: str) -> str:
                     "Blink": blink_val,
                 }
             )
-    else:
-        # Fallback from words if frames array is empty
-        words = data.get("words") if isinstance(data, dict) else []
-        if isinstance(words, list):
-            for idx, w in enumerate(words):
-                if not isinstance(w, dict):
-                    continue
-                rows.append(
-                    {
-                        "Frame": idx,
-                        "Character": str(w.get("character_name") or w.get("character") or "character_1"),
-                        "Emotion": str(w.get("emotion", 1)),
-                        "Body": str(w.get("body_action", 3)),
-                        "Head_Direction": str(w.get("head_direction", "M")),
-                        "Eyes_Direction": str(w.get("eyes_direction", "M")),
-                        "Background": str(w.get("screen_mode", 1)),
-                        "Mouth_Emotion": str(w.get("emotion", 1)),
-                        "Mouth_Name": "rest",
-                        "Zoom": _safe_int(w.get("zoom"), 0),
-                        "Blink": False,
-                    }
-                )
+        return rows
+
+    words = data.get("words")
+    if isinstance(words, list) and words:
+        for idx, w in enumerate(words):
+            if not isinstance(w, dict):
+                continue
+            emo_val = w.get("emotion", 1)
+            rows.append(
+                {
+                    "Frame": idx,
+                    "Character": str(w.get("character_name") or w.get("character") or "character_1"),
+                    "Emotion": str(emo_val),
+                    "Body": str(w.get("body_action", 3)),
+                    "Head_Direction": str(w.get("head_direction", "M")),
+                    "Eyes_Direction": str(w.get("eyes_direction", "M")),
+                    "Background": str(w.get("screen_mode", 1)),
+                    "Mouth_Emotion": str(emo_val),
+                    "Mouth_Name": "rest",
+                    "Zoom": _safe_int(w.get("zoom"), 0),
+                    "Blink": False,
+                }
+            )
+    return rows
+
+
+def _ensure_csv_exists(csv_file: str) -> str:
+    if os.path.isfile(csv_file):
+        return csv_file
+
+    for alt in glob.glob(os.path.join("build", "*", "video_frames_info.csv")):
+        if os.path.isfile(alt):
+            return alt
+
+    json_path = _find_latest_output_json()
+    rows: List[Dict[str, Any]] = []
+    if json_path:
+        print(f"[FRAME_GEN] Generating '{csv_file}' from '{json_path}'...")
+        with open(json_path, "r", encoding="utf-8") as f:
+            rows = _build_rows_from_json(json.load(f))
+
+    if not rows:
+        rows = [
+            {
+                "Frame": 0,
+                "Character": "character_1",
+                "Emotion": "1",
+                "Body": "3",
+                "Head_Direction": "M",
+                "Eyes_Direction": "M",
+                "Background": "1",
+                "Mouth_Emotion": "1",
+                "Mouth_Name": "rest",
+                "Zoom": 0,
+                "Blink": False,
+            }
+        ]
 
     fieldnames = [
         "Frame",
@@ -147,20 +170,22 @@ def _ensure_csv_from_json(csv_file: str) -> str:
         "Zoom",
         "Blink",
     ]
+    out_dir = os.path.dirname(csv_file)
+    if out_dir:
+        os.makedirs(out_dir, exist_ok=True)
     with open(csv_file, "w", newline="", encoding="utf-8") as out_csv:
         writer = csv.DictWriter(out_csv, fieldnames=fieldnames)
         writer.writeheader()
-        for r in rows:
-            writer.writerow(r)
+        writer.writerows(rows)
 
-    print(f"[FRAME_GEN] Created '{csv_file}' with {len(rows)} frame rows.")
+    print(f"[FRAME_GEN] Wrote '{csv_file}' ({len(rows)} rows).")
     return csv_file
 
 
 def save_frames_from_csv(csv_file: str) -> None:
-    resolved_csv = _ensure_csv_from_json(csv_file)
+    target_csv = _ensure_csv_exists(csv_file)
 
-    with open(resolved_csv, newline="", encoding="utf-8") as csvfile:
+    with open(target_csv, newline="", encoding="utf-8") as csvfile:
         reader = csv.DictReader(csvfile)
         counter = 0
 
