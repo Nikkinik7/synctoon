@@ -1,4 +1,44 @@
-from typing import Any, Dict, List, Optional
+from functools import wraps
+import time
+from typing import Any, Callable, Dict, Optional, Tuple, Type
+
+
+def retry(
+    func: Optional[Callable[..., Any]] = None,
+    *,
+    retries: int = 3,
+    delay: float = 1.0,
+    backoff: float = 2.0,
+    exceptions: Tuple[Type[BaseException], ...] = (Exception,),
+) -> Any:
+    """Retry decorator supporting both @retry and @retry(retries=..., delay=...)."""
+
+    def decorator(target_func: Callable[..., Any]) -> Callable[..., Any]:
+        @wraps(target_func)
+        def wrapper(*args: Any, **kwargs: Any) -> Any:
+            current_delay = delay
+            last_exc: Optional[BaseException] = None
+            attempts = max(1, int(retries))
+
+            for attempt in range(1, attempts + 1):
+                try:
+                    return target_func(*args, **kwargs)
+                except exceptions as exc:
+                    last_exc = exc
+                    if attempt >= attempts:
+                        raise
+                    time.sleep(max(0.0, current_delay))
+                    current_delay *= max(1.0, backoff)
+
+            if last_exc is not None:
+                raise last_exc
+            return None
+
+        return wrapper
+
+    if callable(func):
+        return decorator(func)
+    return decorator
 
 
 def _to_safe_int(value: Any, default: Optional[int] = None) -> Optional[int]:
