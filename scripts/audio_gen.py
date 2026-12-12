@@ -27,7 +27,7 @@ def get_api_keys() -> List[str]:
 
 
 def call_gemini_text(keys: List[str], prompt: str) -> str:
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models = ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
     last_err: Optional[Exception] = None
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
@@ -64,7 +64,6 @@ def is_full_script(text: str) -> bool:
 
 def prepare_script(keys: List[str], raw_input: str) -> str:
     if is_full_script(raw_input):
-        # User already gave a script: preserve narration vs dialogue style as-is, only clean formatting
         prompt = (
             "Clean up formatting of the following script while preserving its exact style "
             "(whether it is narration, dialogue, or a mix of both). "
@@ -73,7 +72,6 @@ def prepare_script(keys: List[str], raw_input: str) -> str:
             f"Script:\n{raw_input}"
         )
     else:
-        # User gave a topic/prompt: generate a script using whichever format (narration or dialogue) fits best
         prompt = (
             "Write a short, engaging script for the topic below. "
             "Choose whichever format fits the topic best—narration or dialogue—and clearly structure it that way. "
