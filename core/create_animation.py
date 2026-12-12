@@ -5,9 +5,10 @@ This script runs the entire pipeline: core.py -> frame_generator.py -> frame_to_
 """
 
 import argparse
-import sys
+import glob
 import os
 import subprocess
+import sys
 import time
 from datetime import datetime
 
@@ -20,9 +21,8 @@ def run_script(script_name, description, extra_args=None):
     print(f"{'='*60}")
 
     try:
-        cmd = [sys.executable, script_name] + (extra_args or [])
-        # Run the script using Python
-        result = subprocess.run(cmd, capture_output=False, text=True, check=True)
+        cmd = [sys.executable, "-u", script_name] + (extra_args or [])
+        subprocess.run(cmd, capture_output=False, text=True, check=True)
         print(f"✅ {description} completed successfully!")
         return True
 
@@ -38,24 +38,24 @@ def run_script(script_name, description, extra_args=None):
 def run_frame_to_video_with_name(video_name=None):
     """Run frame_to_video.py with optional video name."""
     print(f"\n{'='*60}")
-    print(f"STEP: Creating final video")
-    print(f"Running: frame_to_video.py")
+    print("STEP: Creating final video")
+    print("Running: frame_to_video.py")
     print(f"{'='*60}")
 
     try:
         if video_name:
-            cmd = [sys.executable, "frame_to_video.py", "-n", video_name]
+            cmd = [sys.executable, "-u", "frame_to_video.py", "-n", video_name]
             print(f"Creating video with name: {video_name}")
         else:
-            cmd = [sys.executable, "frame_to_video.py"]
-            print(f"Creating video with timestamp name")
+            cmd = [sys.executable, "-u", "frame_to_video.py"]
+            print("Creating video with timestamp name")
 
-        result = subprocess.run(cmd, capture_output=False, text=True, check=True)
-        print(f"✅ Video creation completed successfully!")
+        subprocess.run(cmd, capture_output=False, text=True, check=True)
+        print("✅ Video creation completed successfully!")
         return True
 
     except subprocess.CalledProcessError as e:
-        print(f"❌ Error running frame_to_video.py:")
+        print("❌ Error running frame_to_video.py:")
         print(f"Exit code: {e.returncode}")
         return False
     except Exception as e:
@@ -115,6 +115,10 @@ def main():
     else:
         print("\n⏭️  Skipping core.py (using existing CSV file)")
 
+    # Diagnostic check before frame_generator.py
+    json_hits = glob.glob(os.path.join("build", "*", "output_test.json"))
+    print(f"[PIPELINE] CWD={os.getcwd()} | out_dir={out_dir} | output_test.json hits={json_hits}")
+
     # Step 2: Run frame_generator.py
     if not args.skip_frames:
         success = run_script(
@@ -132,13 +136,12 @@ def main():
         print("\n❌ Pipeline failed at video creation step!")
         sys.exit(1)
 
-    # Success!
     end_time = time.time()
     duration = end_time - start_time
 
-    print(f"\n🎉 SUCCESS! Animation pipeline completed!")
+    print("\n🎉 SUCCESS! Animation pipeline completed!")
     print(f"⏱️  Total time: {duration:.2f} seconds ({duration/60:.1f} minutes)")
-    print(f"📁 Check the './videos/' folder for your animation")
+    print("📁 Check the './videos/' folder for your animation")
 
     if args.name:
         print(f"🎬 Video name: {args.name}.mp4")
