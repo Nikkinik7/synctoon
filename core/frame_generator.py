@@ -4,7 +4,6 @@ import json
 import os
 from typing import Any, Dict, List, Optional
 
-import numpy as np
 from PIL import Image, ImageOps
 
 from image_manager.CharacterManager import CharacterManager
@@ -21,6 +20,31 @@ for each_file in os.listdir(mypath):
     key_name = each_file.split(".")[0]
     if key_name:
         frame_data["key_counter"][key_name] = 1
+
+# Used only when a row points at an asset that does not exist for that character.
+SAFE_DEFAULTS: Dict[str, str] = {
+    "Emotion": "happy",
+    "Eyes_Direction": "happy_M",
+    "Body": "explain",
+    "Background": "office",
+    "Mouth_Emotion": "happy",
+    "Mouth_Name": "m_b_close_h",
+    "Head_Direction": "M",
+}
+
+FIELDNAMES = [
+    "Frame",
+    "Character",
+    "Emotion",
+    "Body",
+    "Head_Direction",
+    "Eyes_Direction",
+    "Background",
+    "Mouth_Emotion",
+    "Mouth_Name",
+    "Zoom",
+    "Blink",
+]
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -64,65 +88,39 @@ def _find_latest_output_json() -> Optional[str]:
 
 
 def _build_rows_from_json(data: Any) -> List[Dict[str, Any]]:
+    """Build CSV-style rows from frames written by frame_info_generator.video_frames_info.
+
+    Values are already asset names there, so they are copied as they are.
+    """
     rows: List[Dict[str, Any]] = []
     if not isinstance(data, dict):
         return rows
 
     raw_frames = data.get("frames")
-    if isinstance(raw_frames, list) and raw_frames:
-        for idx, fr in enumerate(raw_frames):
-            if not isinstance(fr, dict):
-                continue
-            char_val = fr.get("character_name") or fr.get("character") or "character_1"
-            emo_val = fr.get("emotion", 1)
-            body_val = fr.get("body_action", 3)
-            head_val = fr.get("head_direction", "M")
-            eyes_val = fr.get("eyes_direction", "M")
-            bg_val = fr.get("background") or fr.get("screen_mode") or "default"
-            mouth_emo = fr.get("mouth_emotion") or emo_val
-            mouth_name = fr.get("mouth_name") or "rest"
-            zoom_val = _safe_int(fr.get("zoom"), 0)
-            blink_val = _safe_bool(fr.get("blink"), False)
-
-            rows.append(
-                {
-                    "Frame": fr.get("frame", idx),
-                    "Character": str(char_val),
-                    "Emotion": str(emo_val),
-                    "Body": str(body_val),
-                    "Head_Direction": str(head_val),
-                    "Eyes_Direction": str(eyes_val),
-                    "Background": str(bg_val),
-                    "Mouth_Emotion": str(mouth_emo),
-                    "Mouth_Name": str(mouth_name),
-                    "Zoom": zoom_val,
-                    "Blink": blink_val,
-                }
-            )
+    if not isinstance(raw_frames, list) or not raw_frames:
         return rows
 
-    words = data.get("words")
-    if isinstance(words, list) and words:
-        for idx, w in enumerate(words):
-            if not isinstance(w, dict):
-                continue
-            emo_val = w.get("emotion", 1)
-            rows.append(
-                {
-                    "Frame": idx,
-                    "Character": str(w.get("character_name") or w.get("character") or "character_1"),
-                    "Emotion": str(emo_val),
-                    "Body": str(w.get("body_action", 3)),
-                    "Head_Direction": str(w.get("head_direction", "M")),
-                    "Eyes_Direction": str(w.get("eyes_direction", "M")),
-                    "Background": str(w.get("screen_mode", 1)),
-                    "Mouth_Emotion": str(emo_val),
-                    "Mouth_Name": "rest",
-                    "Zoom": _safe_int(w.get("zoom"), 0),
-                    "Blink": False,
-                }
-            )
+    for idx, fr in enumerate(raw_frames):
+        if not isinstance(fr, dict):
+            continue
+        rows.append(
+            {
+                "Frame": fr.get("frame", idx),
+                "Character": str(fr.get("character_name") or fr.get("character") or "character_1"),
+                "Emotion": str(fr.get("emotion") or SAFE_DEFAULTS["Emotion"]),
+                "Body": str(fr.get("body_action") or SAFE_DEFAULTS["Body"]),
+                "Head_Direction": str(fr.get("head_direction") or "M"),
+                "Eyes_Direction": str(fr.get("eyes_direction") or SAFE_DEFAULTS["Eyes_Direction"]),
+                "Background": str(fr.get("background") or SAFE_DEFAULTS["Background"]),
+                "Mouth_Emotion": str(fr.get("mouth_emotion") or SAFE_DEFAULTS["Mouth_Emotion"]),
+                "Mouth_Name": str(fr.get("mouth_name") or SAFE_DEFAULTS["Mouth_Name"]),
+                "Zoom": _safe_int(fr.get("zoom"), 0),
+                "Blink": _safe_bool(fr.get("blink"), False),
+            }
+        )
     return rows
+
+
 
 
 def _ensure_csv_exists(csv_file: str) -> str:
@@ -134,52 +132,90 @@ def _ensure_csv_exists(csv_file: str) -> str:
             return alt
 
     json_path = _find_latest_output_json()
-    rows: List[Dict[str, Any]] = []
-    if json_path:
-        print(f"[FRAME_GEN] Generating '{csv_file}' from '{json_path}'...")
-        with open(json_path, "r", encoding="utf-8") as f:
-            rows = _build_rows_from_json(json.load(f))
+    if not json_path:
+        raise RuntimeError(
+            "No output_test.json found under build/. Run core.py first, or check that it finished."
+        )
+
+    print(f"[FRAME_GEN] Generating '{csv_file}' from '{json_path}'...")
+    with open(json_path, "r", encoding="utf-8") as f:
+        rows = _build_rows_from_json(json.load(f))
 
     if not rows:
-        rows = [
-            {
-                "Frame": 0,
-                "Character": "character_1",
-                "Emotion": "1",
-                "Body": "3",
-                "Head_Direction": "M",
-                "Eyes_Direction": "M",
-                "Background": "1",
-                "Mouth_Emotion": "1",
-                "Mouth_Name": "rest",
-                "Zoom": 0,
-                "Blink": False,
-            }
-        ]
+        raise RuntimeError(
+            f"{json_path} has no 'frames' list. core.py did not write frame data; "
+            "check frame_info_generator.video_frames_info."
+        )
 
-    fieldnames = [
-        "Frame",
-        "Character",
-        "Emotion",
-        "Body",
-        "Head_Direction",
-        "Eyes_Direction",
-        "Background",
-        "Mouth_Emotion",
-        "Mouth_Name",
-        "Zoom",
-        "Blink",
-    ]
     out_dir = os.path.dirname(csv_file)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
     with open(csv_file, "w", newline="", encoding="utf-8") as out_csv:
-        writer = csv.DictWriter(out_csv, fieldnames=fieldnames)
+        writer = csv.DictWriter(out_csv, fieldnames=FIELDNAMES)
         writer.writeheader()
         writer.writerows(rows)
 
     print(f"[FRAME_GEN] Wrote '{csv_file}' ({len(rows)} rows).")
     return csv_file
+
+
+def _values_from_row(row: Dict[str, Any]) -> Dict[str, Any]:
+    emotion = str(row.get("Emotion") or SAFE_DEFAULTS["Emotion"])
+    return {
+        "character": str(row.get("Character") or "character_1"),
+        "emotion": emotion,
+        "body": str(row.get("Body") or SAFE_DEFAULTS["Body"]),
+        "head_direction": str(row.get("Head_Direction") or SAFE_DEFAULTS["Head_Direction"]),
+        "eyes_direction": str(row.get("Eyes_Direction") or SAFE_DEFAULTS["Eyes_Direction"]),
+        "background": str(row.get("Background") or SAFE_DEFAULTS["Background"]),
+        "mouth_emotion": str(row.get("Mouth_Emotion") or emotion),
+        "mouth_name": str(row.get("Mouth_Name") or SAFE_DEFAULTS["Mouth_Name"]),
+        "zoom": _safe_int(row.get("Zoom"), 0),
+        "blink": _safe_bool(row.get("Blink"), False),
+    }
+
+
+def _render(values: Dict[str, Any]):
+    image, _metadata = manager.get_character(
+        Character=values["character"],
+        Emotion=values["emotion"],
+        Body=values["body"],
+        Head_Direction=values["head_direction"],
+        Eyes_Direction=values["eyes_direction"],
+        Background=values["background"],
+        Mouth_Emotion=values["mouth_emotion"],
+        Mouth_Name=values["mouth_name"],
+        zoom=values["zoom"],
+        blink=values["blink"],
+    )
+    return image
+
+
+def _render_with_fallback(counter: int, row: Dict[str, Any]):
+    values = _values_from_row(row)
+    try:
+        return _render(values)
+    except (FileNotFoundError, KeyError, IndexError, ValueError, TypeError) as exc:
+        # Retry with the safe defaults so one missing asset does not stop the whole video.
+        # The warning names the missing asset so it can be fixed properly later.
+        print(f"[FRAME_GEN][WARN] Frame {counter}: asset missing ({exc}); using defaults.")
+        fallback = dict(values)
+        fallback.update(
+            {
+                "emotion": SAFE_DEFAULTS["Emotion"],
+                "eyes_direction": SAFE_DEFAULTS["Eyes_Direction"],
+                "body": SAFE_DEFAULTS["Body"],
+                "background": SAFE_DEFAULTS["Background"],
+                "mouth_emotion": SAFE_DEFAULTS["Mouth_Emotion"],
+                "mouth_name": SAFE_DEFAULTS["Mouth_Name"],
+            }
+        )
+        try:
+            return _render(fallback)
+        except Exception as exc2:
+            raise RuntimeError(
+                f"Frame {counter}: could not render even with defaults. Row: {row}. Error: {exc2}"
+            ) from exc2
 
 
 def save_frames_from_csv(csv_file: str) -> None:
@@ -190,30 +226,18 @@ def save_frames_from_csv(csv_file: str) -> None:
         counter = 0
 
         for row in reader:
-            print(counter)
-
-            character = str(row.get("Character") or "character_1")
-            emotion = str(row.get("Emotion") or "1")
-            body = str(row.get("Body") or "3")
-            head_direction = str(row.get("Head_Direction") or "M")
-            eyes_direction = str(row.get("Eyes_Direction") or "M")
-            background = str(row.get("Background") or "default")
-            mouth_emotion = str(row.get("Mouth_Emotion") or emotion)
-            mouth_name = str(row.get("Mouth_Name") or "rest")
-            zoom = _safe_int(row.get("Zoom"), 0)
-            blink = _safe_bool(row.get("Blink"), False)
-
+            values = _values_from_row(row)
             key = (
-                character
-                + emotion
-                + body
-                + head_direction
-                + eyes_direction
-                + background
-                + mouth_emotion
-                + mouth_name
-                + str(zoom)
-                + str(blink)
+                values["character"]
+                + values["emotion"]
+                + values["body"]
+                + values["head_direction"]
+                + values["eyes_direction"]
+                + values["background"]
+                + values["mouth_emotion"]
+                + values["mouth_name"]
+                + str(values["zoom"])
+                + str(values["blink"])
             )
             image_file = os.path.join(mypath, f"{key}.png")
 
@@ -221,31 +245,21 @@ def save_frames_from_csv(csv_file: str) -> None:
                 frame_data["key_counter"][key] = 1
 
                 if os.path.exists(image_file):
-                    print(
-                        f"Frame {counter} - Image {image_file} already exists, using existing image"
-                    )
+                    print(f"Frame {counter} - Image {image_file} already exists, using existing image")
                 else:
-                    image, _metadata = manager.get_character(
-                        Character=character,
-                        Emotion=emotion,
-                        Body=body,
-                        Head_Direction=head_direction,
-                        Eyes_Direction=eyes_direction,
-                        Background=background,
-                        Mouth_Emotion=mouth_emotion,
-                        Mouth_Name=mouth_name,
-                        zoom=zoom,
-                        blink=blink,
-                    )
+                    image = _render_with_fallback(counter, row)
                     image.save(image_file)
                     print(f"Frame {counter} saved as {image_file}")
             else:
                 frame_data["key_counter"][key] = frame_data["key_counter"][key] + 1
 
             frame_data["frame_key"][counter] = key
-            print(counter, " -- ", key)
             counter += 1
 
+    if counter == 0:
+        raise RuntimeError(f"'{target_csv}' has no frame rows; nothing to render.")
+
+    print(f"[FRAME_GEN] Rendered {counter} frame rows.")
     with open("frameCreationInfo.json", "w", encoding="utf-8") as outfile:
         json.dump(frame_data, outfile)
 
