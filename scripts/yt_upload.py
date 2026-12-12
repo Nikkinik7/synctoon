@@ -80,7 +80,6 @@ def upload_video_to_gemini(video_path: str, api_key: str) -> Optional[Dict[str, 
     if not file_uri or not file_name:
         return None
 
-    # Wait for Gemini to finish processing the video
     for _ in range(15):
         state = file_info.get("state")
         if state == "ACTIVE":
@@ -145,7 +144,7 @@ def generate_seo_metadata(
     for key in keys:
         uploaded_file: Optional[Dict[str, str]] = None
         if not has_text and video_path:
-            print("No caption/script found. Uploading video to Gemini to detect topic...")
+            print("No caption found. Uploading video to Gemini to detect topic...")
             uploaded_file = upload_video_to_gemini(video_path, key)
 
         parts: List[Dict[str, Any]] = []
@@ -175,7 +174,6 @@ def generate_seo_metadata(
             if uploaded_file:
                 delete_gemini_file(uploaded_file["name"], key)
 
-        # If we tried video upload with this key and failed, break video loop after 2 keys to avoid slow retries
         if not has_text and uploaded_file is None:
             break
 
@@ -284,10 +282,9 @@ def main() -> None:
             payload.get("caption") or payload.get("text") or payload.get("title") or ""
         ).strip()
 
-    for script_candidate in ["output/script.txt", "story.txt"]:
-        if not context_text and os.path.isfile(script_candidate):
-            with open(script_candidate, "r", encoding="utf-8") as f:
-                context_text = f.read().strip()
+    if not context_text and os.path.isfile("output/script.txt"):
+        with open("output/script.txt", "r", encoding="utf-8") as f:
+            context_text = f.read().strip()
 
     seo = generate_seo_metadata(keys, context_text, video_path=mp4_path)
     yt_url = upload_to_youtube(mp4_path, seo)
