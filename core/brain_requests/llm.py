@@ -14,9 +14,7 @@ load_env()
 
 DEFAULT_ANTHROPIC_MODEL = "claude-sonnet-5"
 GEMINI_MODEL_PRIORITY: List[str] = [
-    "gemini-3.6-flash",
-    "gemini-2.5-flash",
-    "gemini-2.5-flash-lite",
+    "gemini-3.5-flash-lite",
 ]
 DEFAULT_OPENAI_BASE_URL = "http://localhost:11434/v1"
 DEFAULT_OPENAI_MODEL = "llama3.2"
@@ -64,10 +62,35 @@ def _is_retryable_error(status_code: Optional[int], err_text: str) -> bool:
         "too many requests",
         "exceeded",
         "not found",
+        "not supported",
         "unavailable",
         "overloaded",
+        "deadline",
+        "timed out",
     )
     return any(m in low for m in markers)
+
+
+def _collect_gemini_models() -> List[str]:
+    models: List[str] = []
+
+    for env_name in ("GEMINI_MODEL", "LLM_MODEL"):
+        val = os.environ.get(env_name, "").strip()
+        if val and val not in models:
+            models.append(val)
+
+    fallback_env = os.environ.get("GEMINI_FALLBACK_MODELS", "")
+    if fallback_env:
+        for part in fallback_env.replace("\n", ",").split(","):
+            m = part.strip()
+            if m and m not in models:
+                models.append(m)
+
+    for m in GEMINI_MODEL_PRIORITY:
+        if m not in models:
+            models.append(m)
+
+    return models
 
 
 def _complete_anthropic(prompt: str, system: Optional[str]) -> str:
@@ -93,14 +116,7 @@ def _complete_gemini(prompt: str, system: Optional[str]) -> str:
             "No Gemini API keys found. Set GEMINI_API_KEYS or GEMINI_API_KEY_1..5."
         )
 
-    models: List[str] = []
-    custom_model = os.environ.get("LLM_MODEL", "").strip()
-    if custom_model:
-        models.append(custom_model)
-    for m in GEMINI_MODEL_PRIORITY:
-        if m not in models:
-            models.append(m)
-
+    models = _collect_gemini_models()
     last_err: Optional[Exception] = None
 
     # Model-first, key-second fallback
@@ -116,11 +132,19 @@ def _complete_gemini(prompt: str, system: Optional[str]) -> str:
                 body["systemInstruction"] = {"parts": [{"text": system}]}
 
             try:
+                print(f"[LLM] Trying model={model_name} | key #{idx}/{len(keys)}")
                 resp = requests.post(url, headers=headers, json=body, timeout=120)
                 if resp.status_code != 200:
                     raise RuntimeError(f"HTTP {resp.status_code}: {resp.text[:400]}")
                 data = resp.json()
-                return data["candidates"][0]["content"]["parts"][0]["text"]
+                candidates = data.get("candidates") or []
+                parts = ((candidates[0].get("content") or {}).get("parts") or []) if candidates else []
+                text_parts = [p.get("text", "") for p in parts if isinstance(p, dict) and p.get("text")]
+                combined = "".join(text_parts).strip()
+                if not combined:
+                    raise RuntimeError("Empty text returned in Gemini LLM response.")
+                print(f"[LLM] Success using model={model_name} | key #{idx}")
+                return combined
             except Exception as exc:
                 last_err = exc
                 err_str = str(exc)
