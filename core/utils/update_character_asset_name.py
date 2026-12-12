@@ -15,7 +15,6 @@ def _resolve_mouth_name(
         p = phoneme_name.strip()
         candidates.extend([p, p.upper(), p.lower()])
 
-    # Common phoneme / viseme fallbacks
     candidates.extend(["A", "a", "AA", "aa", "rest", "REST", "MBP", "E", "O"])
 
     emotion_candidates = []
@@ -36,7 +35,6 @@ def _resolve_mouth_name(
         elif isinstance(entry, str) and entry:
             return entry
 
-    # Last-resort fallback: first dict value or first available key
     for val in data.values():
         if isinstance(val, dict):
             for emo in emotion_candidates:
@@ -51,8 +49,19 @@ def _resolve_mouth_name(
     return "rest"
 
 
+def _format_character_name(raw_char: Any) -> str:
+    if isinstance(raw_char, str) and raw_char.strip():
+        val = raw_char.strip()
+        if val.isdigit():
+            return f"character_{val}"
+        return val
+    if isinstance(raw_char, int) and not isinstance(raw_char, bool):
+        return f"character_{raw_char}"
+    return "character_1"
+
+
 def update_assets(response_json: Dict[str, Any]) -> Dict[str, Any]:
-    """Populate mouth_name / character asset names safely across words and phonemes."""
+    """Populate character_name, mouth_name, and character asset names safely."""
     if not isinstance(response_json, dict):
         return response_json
 
@@ -65,6 +74,11 @@ def update_assets(response_json: Dict[str, Any]) -> Dict[str, Any]:
             continue
 
         emotion = word.get("emotion", 1)
+        char_name = _format_character_name(
+            word.get("character_name") or word.get("character") or response_json.get("character")
+        )
+        word["character_name"] = char_name
+
         phonemes = word.get("phonemes")
         if not isinstance(phonemes, list):
             continue
@@ -77,13 +91,16 @@ def update_assets(response_json: Dict[str, Any]) -> Dict[str, Any]:
             mouth_name = _resolve_mouth_name(response_json, p_name, emotion)
 
             phoneme["mouth_name"] = mouth_name
+            phoneme["character_name"] = phoneme.get("character_name") or char_name
 
             details = phoneme.get("details")
             if isinstance(details, dict):
                 details["mouth_name"] = mouth_name
+                details["character_name"] = details.get("character_name") or char_name
             elif isinstance(details, list):
                 for detail in details:
                     if isinstance(detail, dict):
                         detail["mouth_name"] = mouth_name
+                        detail["character_name"] = detail.get("character_name") or char_name
 
     return response_json
