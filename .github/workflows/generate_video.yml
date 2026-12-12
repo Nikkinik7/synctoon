@@ -86,8 +86,35 @@ jobs:
           fi
           echo "Using script: $SCRIPT_ARG | video_name: ${{ steps.prep_script.outputs.video_name }}"
           ls -la "$SCRIPT_ARG" || true
-                    python -u create_animation.py --script "$SCRIPT_ARG" -n "${{ steps.prep_script.outputs.video_name }}"
-          }
+          python -u create_animation.py --script "$SCRIPT_ARG" -n "${{ steps.prep_script.outputs.video_name }}"
+
+      - name: Debug output_test.json
+        if: always()
+        run: |
+          cd core
+          python - <<'EOF'
+          import glob, json
+          files = glob.glob("build/*/output_test.json")
+          if not files:
+              print("No output_test.json found under core/build")
+          for p in files:
+              d = json.load(open(p, encoding="utf-8"))
+              print(p)
+              print("keys:", list(d.keys()))
+              print("words:", len(d.get("words") or []),
+                    "frames:", len(d.get("frames") or []),
+                    "frame_count:", d.get("frame_count"))
+          EOF
+
+      - name: Upload build folder for debugging
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: build-debug
+          path: |
+            core/build/
+            core/video_frames_info.csv
+          if-no-files-found: ignore
 
       - name: Upload generated MP4 artifact
         uses: actions/upload-artifact@v4
