@@ -1,47 +1,183 @@
 import csv
-from PIL import Image
-from image_manager.CharacterManager import CharacterManager
-import os
+import glob
 import json
-from PIL import Image, ImageOps
-import statistics
-import numpy as np
+import os
+from typing import Any, Dict, List, Optional
 
-# Assuming manager is defined and contains the get_character method
-# Replace manager.get_character with your own method to load character images
+import numpy as np
+from PIL import Image, ImageOps
+
+from image_manager.CharacterManager import CharacterManager
+
 base_path = "./images/characters"
 metadata_file = "./images/metadata/metadata.json"
 manager = CharacterManager(base_path, metadata_file)
-frame_data = {"key_counter": {}, "frame_key": {}}
+
+frame_data: Dict[str, Any] = {"key_counter": {}, "frame_key": {}}
 mypath = "./video_frames"
-files = [f for f in os.listdir(mypath)]
-for each_file in files:
+os.makedirs(mypath, exist_ok=True)
+
+for each_file in os.listdir(mypath):
     key_name = each_file.split(".")[0]
     if key_name:
-        frame_data["key_counter"][each_file.split(".")[0]] = 1
+        frame_data["key_counter"][key_name] = 1
 
 
-def save_frames_from_csv(csv_file):
-    # Open the CSV file
-    with open(csv_file, newline="", encoding="utf-8") as csvfile:
+def _safe_int(value: Any, default: int = 0) -> int:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
+
+
+def _safe_bool(value: Any, default: bool = False) -> bool:
+    if isinstance(value, bool):
+        return value
+    if value is None:
+        return default
+    if isinstance(value, (int, float)):
+        return bool(value)
+    s = str(value).strip().lower()
+    if s in ("true", "1", "yes", "y"):
+        return True
+    if s in ("false", "0", "no", "n", ""):
+        return False
+    return default
+
+
+def _find_latest_output_json() -> Optional[str]:
+    candidates: List[str] = []
+    if os.path.exists("output_test.json"):
+        candidates.append("output_test.json")
+    candidates.extend(glob.glob(os.path.join("build", "*", "output_test.json")))
+    candidates.extend(glob.glob(os.path.join("..", "build", "*", "output_test.json")))
+    if not candidates:
+        return None
+    candidates.sort(key=lambda p: os.path.getmtime(p), reverse=True)
+    return candidates[0]
+
+
+def _ensure_csv_from_json(csv_file: str) -> str:
+    if os.path.exists(csv_file):
+        return csv_file
+
+    # Check common build folders first
+    for alt in glob.glob(os.path.join("build", "*", "video_frames_info.csv")):
+        if os.path.exists(alt):
+            return alt
+
+    json_path = _find_latest_output_json()
+    if not json_path:
+        raise FileNotFoundError(
+            f"Neither '{csv_file}' nor any 'output_test.json' was found in build folders."
+        )
+
+    print(f"[FRAME_GEN] '{csv_file}' not found; generating from '{json_path}'...")
+    with open(json_path, "r", encoding="utf-8") as f:
+        data = json.load(f)
+
+    raw_frames = data.get("frames") if isinstance(data, dict) else None
+    rows: List[Dict[str, Any]] = []
+
+    if isinstance(raw_frames, list) and raw_frames:
+        for idx, fr in enumerate(raw_frames):
+            if not isinstance(fr, dict):
+                continue
+            char_val = fr.get("character_name") or fr.get("character") or "character_1"
+            emo_val = fr.get("emotion", 1)
+            body_val = fr.get("body_action", 3)
+            head_val = fr.get("head_direction", "M")
+            eyes_val = fr.get("eyes_direction", "M")
+            bg_val = fr.get("background") or fr.get("screen_mode") or "default"
+            mouth_emo = fr.get("mouth_emotion") or emo_val
+            mouth_name = fr.get("mouth_name") or "rest"
+            zoom_val = _safe_int(fr.get("zoom"), 0)
+            blink_val = _safe_bool(fr.get("blink"), False)
+
+            rows.append(
+                {
+                    "Frame": fr.get("frame", idx),
+                    "Character": str(char_val),
+                    "Emotion": str(emo_val),
+                    "Body": str(body_val),
+                    "Head_Direction": str(head_val),
+                    "Eyes_Direction": str(eyes_val),
+                    "Background": str(bg_val),
+                    "Mouth_Emotion": str(mouth_emo),
+                    "Mouth_Name": str(mouth_name),
+                    "Zoom": zoom_val,
+                    "Blink": blink_val,
+                }
+            )
+    else:
+        # Fallback from words if frames array is empty
+        words = data.get("words") if isinstance(data, dict) else []
+        if isinstance(words, list):
+            for idx, w in enumerate(words):
+                if not isinstance(w, dict):
+                    continue
+                rows.append(
+                    {
+                        "Frame": idx,
+                        "Character": str(w.get("character_name") or w.get("character") or "character_1"),
+                        "Emotion": str(w.get("emotion", 1)),
+                        "Body": str(w.get("body_action", 3)),
+                        "Head_Direction": str(w.get("head_direction", "M")),
+                        "Eyes_Direction": str(w.get("eyes_direction", "M")),
+                        "Background": str(w.get("screen_mode", 1)),
+                        "Mouth_Emotion": str(w.get("emotion", 1)),
+                        "Mouth_Name": "rest",
+                        "Zoom": _safe_int(w.get("zoom"), 0),
+                        "Blink": False,
+                    }
+                )
+
+    fieldnames = [
+        "Frame",
+        "Character",
+        "Emotion",
+        "Body",
+        "Head_Direction",
+        "Eyes_Direction",
+        "Background",
+        "Mouth_Emotion",
+        "Mouth_Name",
+        "Zoom",
+        "Blink",
+    ]
+    with open(csv_file, "w", newline="", encoding="utf-8") as out_csv:
+        writer = csv.DictWriter(out_csv, fieldnames=fieldnames)
+        writer.writeheader()
+        for r in rows:
+            writer.writerow(r)
+
+    print(f"[FRAME_GEN] Created '{csv_file}' with {len(rows)} frame rows.")
+    return csv_file
+
+
+def save_frames_from_csv(csv_file: str) -> None:
+    resolved_csv = _ensure_csv_from_json(csv_file)
+
+    with open(resolved_csv, newline="", encoding="utf-8") as csvfile:
         reader = csv.DictReader(csvfile)
         counter = 0
-        # Loop through each row in the CSV file
+
         for row in reader:
             print(counter)
 
-            # Retrieve metadata from each row
-            # frame = row["Frame"]
-            character = row["Character"]
-            emotion = row["Emotion"]
-            body = row["Body"]
-            head_direction = row["Head_Direction"]
-            eyes_direction = row["Eyes_Direction"]
-            background = row["Background"]
-            mouth_emotion = row["Mouth_Emotion"]
-            mouth_name = row["Mouth_Name"]
-            zoom = int(row["Zoom"])
-            blink = bool(row["Blink"])
+            character = str(row.get("Character") or "character_1")
+            emotion = str(row.get("Emotion") or "1")
+            body = str(row.get("Body") or "3")
+            head_direction = str(row.get("Head_Direction") or "M")
+            eyes_direction = str(row.get("Eyes_Direction") or "M")
+            background = str(row.get("Background") or "default")
+            mouth_emotion = str(row.get("Mouth_Emotion") or emotion)
+            mouth_name = str(row.get("Mouth_Name") or "rest")
+            zoom = _safe_int(row.get("Zoom"), 0)
+            blink = _safe_bool(row.get("Blink"), False)
+
             key = (
                 character
                 + emotion
@@ -54,20 +190,17 @@ def save_frames_from_csv(csv_file):
                 + str(zoom)
                 + str(blink)
             )
-            # Check if image already exists in video_frames folder
-            image_file = f"video_frames/{key}.png"
+            image_file = os.path.join(mypath, f"{key}.png")
 
             if key not in frame_data["key_counter"]:
                 frame_data["key_counter"][key] = 1
 
-                # Check if image file already exists
                 if os.path.exists(image_file):
                     print(
                         f"Frame {counter} - Image {image_file} already exists, using existing image"
                     )
                 else:
-                    # Retrieve image and metadata using manager.get_character
-                    image, metadata = manager.get_character(
+                    image, _metadata = manager.get_character(
                         Character=character,
                         Emotion=emotion,
                         Body=body,
@@ -79,24 +212,20 @@ def save_frames_from_csv(csv_file):
                         zoom=zoom,
                         blink=blink,
                     )
-
-                    # Save the image for the current frame
                     image.save(image_file)
                     print(f"Frame {counter} saved as {image_file}")
             else:
                 frame_data["key_counter"][key] = frame_data["key_counter"][key] + 1
+
             frame_data["frame_key"][counter] = key
             print(counter, " -- ", key)
-
             counter += 1
 
-            # Optionally display the image
-            # image.show()
-    with open("frameCreationInfo.json", "w") as outfile:
+    with open("frameCreationInfo.json", "w", encoding="utf-8") as outfile:
         json.dump(frame_data, outfile)
 
 
-def main():
+def main() -> None:
     """Main function to run frame generation."""
     save_frames_from_csv("video_frames_info.csv")
 
