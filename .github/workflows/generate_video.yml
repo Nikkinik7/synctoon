@@ -59,6 +59,9 @@ jobs:
       - name: Run animation & audio pipeline
         env:
           LLM_PROVIDER: gemini
+          GEMINI_MODEL: gemini-3.5-flash-lite
+          GEMINI_TTS_MODEL: gemini-3.5-flash-lite
+          GEMINI_FALLBACK_MODELS: gemini-3.5-flash-lite
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
@@ -83,7 +86,11 @@ jobs:
           fi
           echo "Using script: $SCRIPT_ARG | video_name: ${{ steps.prep_script.outputs.video_name }}"
           ls -la "$SCRIPT_ARG" || true
-          python -u create_animation.py --script "$SCRIPT_ARG" -n "${{ steps.prep_script.outputs.video_name }}"
+          python -u create_animation.py --script "$SCRIPT_ARG" -n "${{ steps.prep_script.outputs.video_name }}" || {
+            echo "=== Running core.py directly to print full traceback ==="
+            python -u core.py --script "$SCRIPT_ARG" || true
+            exit 1
+          }
 
       - name: Upload generated MP4 artifact
         uses: actions/upload-artifact@v4
