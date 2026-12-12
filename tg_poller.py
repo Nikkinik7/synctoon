@@ -96,7 +96,7 @@ def main():
             child_env["INPUT_VIDEO_URL"] = file_id
             child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
 
-            subprocess.run(["python3", "-u", "scripts/upload.py"], env=child_env, check=True)
+            subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
             continue
 
         # 3. സ്ക്രിപ്റ്റ് ടെക്സ്റ്റ് അയച്ചാൽ -> scripts/audio_gen.py
