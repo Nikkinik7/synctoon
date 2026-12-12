@@ -15,7 +15,13 @@ def get_api_keys() -> List[str]:
         k = part.strip()
         if k and k not in keys:
             keys.append(k)
-    for name in ["GEMINI_API_KEY_1", "GEMINI_API_KEY_2", "GEMINI_API_KEY_3", "GEMINI_API_KEY_4", "GEMINI_API_KEY_5"]:
+    for name in [
+        "GEMINI_API_KEY_1",
+        "GEMINI_API_KEY_2",
+        "GEMINI_API_KEY_3",
+        "GEMINI_API_KEY_4",
+        "GEMINI_API_KEY_5",
+    ]:
         k = os.environ.get(name, "").strip()
         if k and k not in keys:
             keys.append(k)
@@ -24,14 +30,15 @@ def get_api_keys() -> List[str]:
 
 def generate_seo_metadata(keys: List[str], context_text: str) -> Dict[str, Any]:
     prompt = (
-        "Generate YouTube SEO metadata for a video based on this topic/script:\n"
+        "Generate YouTube SEO metadata for a video based on this topic/script/caption:\n"
         f"{context_text}\n\n"
+        "Include trending keywords and relevant hashtags in the description.\n"
         "Return ONLY valid JSON with keys:\n"
         '{"title": "catchy SEO title under 95 chars", '
         '"description": "engaging description with trending keywords and hashtags", '
         '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"]}'
     )
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models = ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for key in keys:
@@ -51,24 +58,26 @@ def generate_seo_metadata(keys: List[str], context_text: str) -> Dict[str, Any]:
             except Exception:
                 continue
 
+    fallback_title = (context_text[:85] or "Animated Story Video").strip()
     return {
-        "title": (context_text[:85] or "Animated Story Video"),
+        "title": fallback_title,
         "description": f"{context_text}\n\n#shorts #story #animation #trending #viral",
         "tags": ["shorts", "story", "animation", "trending", "viral", "malayalam"],
     }
 
 
 def download_video_if_needed(out_mp4: str) -> str:
+    if os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 0:
+        return out_mp4
+
     video_url = os.environ.get("INPUT_VIDEO_URL", "").strip()
     file_id = ""
-    hint_text = os.environ.get("INPUT_TEXT", "").strip()
 
     payload_raw = os.environ.get("EVENT_PAYLOAD", "")
     if payload_raw and payload_raw != "null":
         payload = json.loads(payload_raw)
         video_url = str(payload.get("video_url") or payload.get("url") or video_url).strip()
         file_id = str(payload.get("file_id") or payload.get("document_file_id") or "").strip()
-        hint_text = str(payload.get("caption") or payload.get("text") or hint_text).strip()
 
     if video_url:
         r = requests.get(video_url, stream=True, timeout=120)
@@ -97,7 +106,7 @@ def download_video_if_needed(out_mp4: str) -> str:
                         f.write(chunk)
             return out_mp4
 
-    raise RuntimeError("No video_url or Telegram file_id provided for YouTube upload.")
+    raise RuntimeError("No video_url, local video.mp4, or Telegram file_id provided for YouTube upload.")
 
 
 def upload_to_youtube(video_path: str, seo: Dict[str, Any]) -> str:
@@ -150,7 +159,13 @@ def main() -> None:
     payload_raw = os.environ.get("EVENT_PAYLOAD", "")
     if not context_text and payload_raw and payload_raw != "null":
         payload = json.loads(payload_raw)
-        context_text = str(payload.get("caption") or payload.get("text") or payload.get("title") or "").strip()
+        context_text = str(
+            payload.get("caption") or payload.get("text") or payload.get("title") or ""
+        ).strip()
+
+    if not context_text and os.path.isfile("output/script.txt"):
+        with open("output/script.txt", "r", encoding="utf-8") as f:
+            context_text = f.read().strip()
 
     seo = generate_seo_metadata(keys, context_text or "Animated story video")
     yt_url = upload_to_youtube(mp4_path, seo)
