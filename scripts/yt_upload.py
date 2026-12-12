@@ -189,14 +189,21 @@ def download_video_if_needed(out_mp4: str) -> str:
     if os.path.isfile(out_mp4) and os.path.getsize(out_mp4) > 0:
         return out_mp4
 
-    video_url = os.environ.get("INPUT_VIDEO_URL", "").strip()
-    file_id = ""
+    raw_video = os.environ.get("INPUT_VIDEO_URL", "").strip()
+    file_id = os.environ.get("INPUT_FILE_ID", "").strip()
 
     payload_raw = os.environ.get("EVENT_PAYLOAD", "")
     if payload_raw and payload_raw != "null":
         payload = json.loads(payload_raw)
-        video_url = str(payload.get("video_url") or payload.get("url") or video_url).strip()
-        file_id = str(payload.get("file_id") or payload.get("document_file_id") or "").strip()
+        raw_video = str(payload.get("video_url") or payload.get("url") or raw_video).strip()
+        file_id = str(payload.get("file_id") or payload.get("document_file_id") or file_id).strip()
+
+    # Check if raw_video is an actual HTTP/HTTPS URL or a Telegram file_id
+    video_url = ""
+    if raw_video.startswith(("http://", "https://")):
+        video_url = raw_video
+    elif raw_video and not file_id:
+        file_id = raw_video
 
     if video_url:
         r = requests.get(video_url, stream=True, timeout=120)
@@ -214,6 +221,8 @@ def download_video_if_needed(out_mp4: str) -> str:
             params={"file_id": file_id},
             timeout=30,
         ).json()
+        if not info.get("ok"):
+            raise RuntimeError(f"Telegram getFile failed: {info}")
         tg_path = info.get("result", {}).get("file_path")
         if tg_path:
             dl_url = f"https://api.telegram.org/file/bot{bot_token}/{tg_path}"
@@ -225,7 +234,7 @@ def download_video_if_needed(out_mp4: str) -> str:
                         f.write(chunk)
             return out_mp4
 
-    raise RuntimeError("No video_url, local video.mp4, or Telegram file_id provided for YouTube upload.")
+    raise RuntimeError("No valid video_url or Telegram file_id provided for YouTube upload.")
 
 
 def upload_to_youtube(video_path: str, seo: Dict[str, Any]) -> str:
