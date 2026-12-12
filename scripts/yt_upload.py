@@ -1,6 +1,7 @@
 import json
 import os
 import re
+import time
 from typing import Any, Dict, List, Optional
 import requests
 from google.oauth2.credentials import Credentials
@@ -28,41 +29,161 @@ def get_api_keys() -> List[str]:
     return keys
 
 
-def generate_seo_metadata(keys: List[str], context_text: str) -> Dict[str, Any]:
-    prompt = (
-        "Generate YouTube SEO metadata for a video based on this topic/script/caption:\n"
-        f"{context_text}\n\n"
-        "Include trending keywords and relevant hashtags in the description.\n"
-        "Return ONLY valid JSON with keys:\n"
-        '{"title": "catchy SEO title under 95 chars", '
-        '"description": "engaging description with trending keywords and hashtags", '
-        '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"]}'
-    )
-    models = ["gemini-3.5-flash-lite", "gemini-2.5-flash"]
-    for model in models:
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        for key in keys:
-            try:
-                resp = requests.post(
-                    f"{url}?key={key}",
-                    json={"contents": [{"parts": [{"text": prompt}]}]},
-                    timeout=60,
-                )
-                if resp.status_code == 200:
-                    raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
-                    match = re.search(r"\{.*\}", raw, re.DOTALL)
-                    if match:
-                        parsed = json.loads(match.group(0))
-                        if isinstance(parsed, dict) and parsed.get("title"):
-                            return parsed
-            except Exception:
-                continue
+def upload_video_to_gemini(video_path: str, api_key: str) -> Optional[Dict[str, str]]:
+    """Uploads the MP4 to Gemini File API and waits until it is ACTIVE so Gemini can watch/listen to it."""
+    if not os.path.isfile(video_path):
+        return None
+    file_size = os.path.getsize(video_path)
+    if file_size == 0 or file_size > 100 * 1024 * 1024:
+        return None
 
-    fallback_title = (context_text[:85] or "Animated Story Video").strip()
+    start_url = f"https://generativelanguage.googleapis.com/upload/v1beta/files?key={api_key}"
+    headers = {
+        "X-Goog-Upload-Protocol": "resumable",
+        "X-Goog-Upload-Command": "start",
+        "X-Goog-Upload-Header-Content-Length": str(file_size),
+        "X-Goog-Upload-Header-Content-Type": "video/mp4",
+        "Content-Type": "application/json",
+    }
+    init_resp = requests.post(
+        start_url,
+        headers=headers,
+        json={"file": {"display_name": os.path.basename(video_path)}},
+        timeout=30,
+    )
+    if init_resp.status_code != 200:
+        return None
+
+    upload_url = init_resp.headers.get("X-Goog-Upload-URL")
+    if not upload_url:
+        return None
+
+    with open(video_path, "rb") as f:
+        video_bytes = f.read()
+
+    fin_resp = requests.post(
+        upload_url,
+        headers={
+            "Content-Length": str(file_size),
+            "X-Goog-Upload-Offset": "0",
+            "X-Goog-Upload-Command": "upload, finalize",
+        },
+        data=video_bytes,
+        timeout=120,
+    )
+    if fin_resp.status_code != 200:
+        return None
+
+    file_info = fin_resp.json().get("file", {})
+    file_uri = file_info.get("uri")
+    file_name = file_info.get("name")
+    if not file_uri or not file_name:
+        return None
+
+    # Wait for Gemini to finish processing the video
+    for _ in range(15):
+        state = file_info.get("state")
+        if state == "ACTIVE":
+            return {"uri": file_uri, "name": file_name}
+        if state == "FAILED":
+            return None
+        time.sleep(2)
+        poll = requests.get(
+            f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={api_key}",
+            timeout=15,
+        )
+        if poll.status_code == 200:
+            file_info = poll.json()
+
+    return None
+
+
+def delete_gemini_file(file_name: str, api_key: str) -> None:
+    try:
+        requests.delete(
+            f"https://generativelanguage.googleapis.com/v1beta/{file_name}?key={api_key}",
+            timeout=15,
+        )
+    except Exception:
+        pass
+
+
+def generate_seo_metadata(
+    keys: List[str], context_text: str, video_path: str = ""
+) -> Dict[str, Any]:
+    has_text = bool(context_text.strip())
+
+    if has_text:
+        prompt = (
+            "Generate viral YouTube Shorts SEO metadata in Malayalam based on this topic/script/caption:\n"
+            f"{context_text}\n\n"
+            "Rules:\n"
+            "1. Title MUST be catchy, emotional/curiosity-driven in Malayalam script (under 90 characters).\n"
+            "2. Description MUST be in Malayalam with trending Malayalam & English hashtags (#MalayalamShorts #Nostalgia #Kerala etc.).\n"
+            "3. Tags should mix Malayalam script and Manglish/English search keywords.\n"
+            "Return ONLY valid JSON with keys:\n"
+            '{"title": "Malayalam SEO title under 90 chars", '
+            '"description": "Malayalam description with trending keywords and hashtags", '
+            '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"]}'
+        )
+    else:
+        prompt = (
+            "Watch and listen carefully to the attached video to understand its exact story, narration, and topic.\n"
+            "Then generate viral YouTube Shorts SEO metadata in Malayalam for this video.\n\n"
+            "Rules:\n"
+            "1. Title MUST be catchy and in Malayalam script reflecting what happens/is spoken in the video (under 90 characters).\n"
+            "2. Description MUST summarize the video in Malayalam and include trending Malayalam & English hashtags (#MalayalamShorts #Kerala etc.).\n"
+            "3. Tags should mix Malayalam script and Manglish/English search keywords relevant to the video's actual content.\n"
+            "Return ONLY valid JSON with keys:\n"
+            '{"title": "Malayalam SEO title under 90 chars", '
+            '"description": "Malayalam description with trending keywords and hashtags", '
+            '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"]}'
+        )
+
+    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+
+    for key in keys:
+        uploaded_file: Optional[Dict[str, str]] = None
+        if not has_text and video_path:
+            print("No caption/script found. Uploading video to Gemini to detect topic...")
+            uploaded_file = upload_video_to_gemini(video_path, key)
+
+        parts: List[Dict[str, Any]] = []
+        if uploaded_file:
+            parts.append({"file_data": {"mime_type": "video/mp4", "file_uri": uploaded_file["uri"]}})
+        parts.append({"text": prompt})
+
+        try:
+            for model in models:
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
+                try:
+                    resp = requests.post(
+                        f"{url}?key={key}",
+                        json={"contents": [{"parts": parts}]},
+                        timeout=90,
+                    )
+                    if resp.status_code == 200:
+                        raw = resp.json()["candidates"][0]["content"]["parts"][0]["text"].strip()
+                        match = re.search(r"\{.*\}", raw, re.DOTALL)
+                        if match:
+                            parsed = json.loads(match.group(0))
+                            if isinstance(parsed, dict) and parsed.get("title"):
+                                return parsed
+                except Exception:
+                    continue
+        finally:
+            if uploaded_file:
+                delete_gemini_file(uploaded_file["name"], key)
+
+        # If we tried video upload with this key and failed, break video loop after 2 keys to avoid slow retries
+        if not has_text and uploaded_file is None:
+            break
+
+    fallback_title = (context_text[:85] or "മലയാളം ഷോർട്ട് വീഡിയോ | Malayalam Shorts").strip()
     return {
         "title": fallback_title,
-        "description": f"{context_text}\n\n#shorts #story #animation #trending #viral",
-        "tags": ["shorts", "story", "animation", "trending", "viral", "malayalam"],
+        "description": f"{context_text}\n\n#MalayalamShorts #Kerala #Trending #Viral #Shorts",
+        "tags": ["malayalam shorts", "kerala", "malayalam story", "trending", "viral", "shorts"],
     }
 
 
@@ -163,11 +284,12 @@ def main() -> None:
             payload.get("caption") or payload.get("text") or payload.get("title") or ""
         ).strip()
 
-    if not context_text and os.path.isfile("output/script.txt"):
-        with open("output/script.txt", "r", encoding="utf-8") as f:
-            context_text = f.read().strip()
+    for script_candidate in ["output/script.txt", "story.txt"]:
+        if not context_text and os.path.isfile(script_candidate):
+            with open(script_candidate, "r", encoding="utf-8") as f:
+                context_text = f.read().strip()
 
-    seo = generate_seo_metadata(keys, context_text or "Animated story video")
+    seo = generate_seo_metadata(keys, context_text, video_path=mp4_path)
     yt_url = upload_to_youtube(mp4_path, seo)
 
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
