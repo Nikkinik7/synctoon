@@ -1,69 +1,81 @@
-from functools import wraps
-import time
+from typing import Any, Dict, List, Optional
 
 
-def retry(max_attempts=3, delay=1):
-    """A decorator that retries a function if it raises an exception."""
-
-    def decorator(func):
-        @wraps(func)
-        def wrapper(*args, **kwargs):
-            attempts = 0
-            while attempts < max_attempts:
-                try:
-                    # Attempt to run the function
-                    return func(*args, **kwargs)
-                except Exception as e:
-                    # If the function raises an exception, print it and retry
-                    print(f"Attempt {attempts + 1} failed with error: {e}")
-                    attempts += 1
-                    time.sleep(delay)  # Optional: delay before retrying
-            # Raise the last exception if all attempts fail
-            raise Exception(f"Failed after {max_attempts} attempts.")
-
-        return wrapper
-
-    return decorator
+def _to_safe_int(value: Any, default: Optional[int] = None) -> Optional[int]:
+    if value is None or isinstance(value, bool):
+        return default
+    try:
+        return int(float(value))
+    except (TypeError, ValueError):
+        return default
 
 
-def get_direction_for_numbers(data, asset_type):
-    """
-    Creates a mapping of word indices to their corresponding directions.
+def get_direction_for_numbers(
+    asset: Any,
+    asset_type: str,
+    max_items: Optional[int] = None,
+) -> Dict[int, Any]:
+    """Map word/segment indices to asset values using integer start/end ranges."""
+    direction_map: Dict[int, Any] = {}
+    if not isinstance(asset, list):
+        return direction_map
 
-    Args:
-        data (list): List of entries containing text and direction information.
-        asset_type (str): Type of asset being processed.
+    for item in asset:
+        if not isinstance(item, dict):
+            continue
+        span = item.get("text")
+        if not isinstance(span, dict):
+            continue
 
-    Returns:
-        dict: Dictionary mapping word indices to their directions.
-    """
-    direction_map = {}
-    for entry in data:
-        start = entry["text"]["start"]
-        end = entry["text"]["end"]
-        direction = entry[asset_type]
+        start = _to_safe_int(span.get("start"))
+        end = _to_safe_int(span.get("end"))
+        if start is None or end is None:
+            continue
 
+        if start < 0:
+            start = 0
+
+        if max_items is not None and max_items > 0:
+            if start >= max_items:
+                continue
+            if end > max_items:
+                end = max_items
+
+        if end <= start:
+            end = start + 1
+
+        if max_items is not None and max_items > 0 and end > max_items:
+            end = max_items
+
+        val = item.get(asset_type)
         for num in range(start, end):
-            direction_map[num] = direction
+            direction_map[num] = val
 
     return direction_map
 
 
-def update_values(data, asset, asset_type, default_direction):
-    """
-    Updates the direction of words in the given data based on the asset's direction mapping.
+def update_values(
+    response_json: Dict[str, Any],
+    segments: Any,
+    field_name: str,
+    default_value: Any,
+) -> Dict[str, Any]:
+    """Populate field_name on each entry in response_json['words']."""
+    if not isinstance(response_json, dict):
+        return response_json
 
-    Args:
-        data (dict): Dictionary containing word data.
-        asset (dict): Asset containing direction mapping.
-        asset_type (str): Type of asset being processed.
-        default_direction (any): Default direction to use if not found in the mapping.
+    words = response_json.get("words")
+    if not isinstance(words, list):
+        return response_json
 
-    Returns:
-        dict: Updated data with direction information added to each word.
-    """
-    direction_map = get_direction_for_numbers(asset, asset_type)
-    for i, each_word in enumerate(data["words"]):
-        each_word[asset_type] = direction_map.get(i, default_direction)
+    direction_map = get_direction_for_numbers(
+        segments,
+        field_name,
+        max_items=len(words),
+    )
 
-    return data
+    for idx, word in enumerate(words):
+        if isinstance(word, dict):
+            word[field_name] = direction_map.get(idx, default_value)
+
+    return response_json
