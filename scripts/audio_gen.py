@@ -27,11 +27,15 @@ def get_api_keys() -> List[str]:
 
 
 def call_gemini_json_or_text(keys: List[str], prompt: str) -> str:
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models = [
+        "gemini-3.5-flash-lite",
+        "gemini-3-flash",
+        "gemini-2.5-flash",
+    ]
     last_err: Optional[Exception] = None
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
-        for key in keys:
+        for idx, key in enumerate(keys, start=1):
             try:
                 resp = requests.post(
                     f"{url}?key={key}",
@@ -42,10 +46,14 @@ def call_gemini_json_or_text(keys: List[str], prompt: str) -> str:
                     data = resp.json()
                     text = data["candidates"][0]["content"]["parts"][0]["text"].strip()
                     if text:
+                        print(f"Text generated successfully using {model} (key #{idx}).")
                         return text
                 else:
-                    last_err = RuntimeError(f"{model} HTTP {resp.status_code}: {resp.text[:200]}")
+                    err_msg = f"{model} (key #{idx}) HTTP {resp.status_code}: {resp.text[:200]}"
+                    print(f"Attempt failed: {err_msg}")
+                    last_err = RuntimeError(err_msg)
             except Exception as e:
+                print(f"Attempt exception on {model} (key #{idx}): {e}")
                 last_err = e
     raise RuntimeError(f"All Gemini text attempts failed: {last_err}")
 
@@ -124,7 +132,7 @@ def call_gemini_tts_wav(keys: List[str], spoken_text: str, out_wav: str) -> None
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for voice in voices:
-            for key in keys:
+            for idx, key in enumerate(keys, start=1):
                 try:
                     payload = {
                         "contents": [{"parts": [{"text": spoken_text}]}],
@@ -150,9 +158,13 @@ def call_gemini_tts_wav(keys: List[str], spoken_text: str, out_wav: str) -> None
                                     wf.setsampwidth(2)
                                     wf.setframerate(24000)
                                     wf.writeframes(pcm_bytes)
+                                print(f"Audio generated successfully using {model} voice={voice} (key #{idx}).")
                                 return
-                    last_err = RuntimeError(f"TTS {voice} HTTP {resp.status_code}: {resp.text[:200]}")
+                    err_msg = f"TTS {voice} (key #{idx}) HTTP {resp.status_code}: {resp.text[:200]}"
+                    print(f"TTS attempt failed: {err_msg}")
+                    last_err = RuntimeError(err_msg)
                 except Exception as e:
+                    print(f"TTS exception on {voice} (key #{idx}): {e}")
                     last_err = e
     raise RuntimeError(f"All Gemini TTS attempts failed: {last_err}")
 
@@ -160,7 +172,6 @@ def call_gemini_tts_wav(keys: List[str], spoken_text: str, out_wav: str) -> None
 def send_telegram_message(token: str, chat_id: str, text: str) -> None:
     if not token or not chat_id:
         return
-    # Split long messages safely if over 3800 chars
     chunks = [text[i:i + 3800] for i in range(0, len(text), 3800)]
     for chunk in chunks:
         requests.post(
