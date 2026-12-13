@@ -5,6 +5,7 @@ import pathlib
 import subprocess
 import urllib.request
 import urllib.parse
+import urllib.error
 
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 STATE_FILE = pathlib.Path(".tg_offset.json")
@@ -56,6 +57,24 @@ def lookup_suggestion_number(text):
     return None
 
 
+def fetch_updates_safely(offset):
+    # Ensure no active webhook blocks getUpdates
+    try:
+        tg_api("deleteWebhook", {"drop_pending_updates": "false"})
+    except Exception:
+        pass
+
+    for attempt in range(3):
+        try:
+            return tg_api("getUpdates", {"offset": offset, "timeout": 3})
+        except urllib.error.HTTPError as e:
+            if e.code == 409 and attempt < 2:
+                print(f"409 Conflict detected (attempt {attempt + 1}/3). Waiting 4s for other poller to finish...")
+                time.sleep(4)
+                continue
+            raise
+
+
 def main():
     offset = 0
     if STATE_FILE.exists():
@@ -64,7 +83,7 @@ def main():
         except Exception:
             offset = 0
 
-    res = tg_api("getUpdates", {"offset": offset, "timeout": 3})
+    res = fetch_updates_safely(offset)
     updates = res.get("result", [])
     if not updates:
         print("No new messages in Telegram.")
