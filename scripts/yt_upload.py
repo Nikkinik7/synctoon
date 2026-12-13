@@ -28,8 +28,56 @@ def get_api_keys() -> List[str]:
     return keys
 
 
+def parse_structured_post_copy(raw_caption: str) -> Dict[str, Any]:
+    """
+    Extracts YouTube Shorts title, YouTube description, and Tags from the user's structured post copy,
+    ignoring Facebook Reel caption, Pinned comment, and file path headers.
+    """
+    text = raw_caption.strip()
+    if not text:
+        return {}
+
+    yt_title = ""
+    yt_desc = ""
+    yt_tags: List[str] = []
+
+    title_match = re.search(
+        r"YouTube\s+Shorts\s+title\s*\n+(.+?)(?=\n+YouTube\s+description|\Z)",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if title_match:
+        yt_title = title_match.group(1).strip().splitlines()[0].strip()
+
+    desc_match = re.search(
+        r"YouTube\s+description\s*\n+(.+?)(?=\n+Tags\b|\n+Facebook\s+Reel\s+caption|\n+Pinned\s+comment|\Z)",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if desc_match:
+        yt_desc = desc_match.group(1).strip()
+
+    tags_match = re.search(
+        r"Tags(?:\s*\(\d+\))?\s*\n+(.+?)(?=\n+Facebook\s+Reel\s+caption|\n+Pinned\s+comment|\Z)",
+        text,
+        re.IGNORECASE | re.DOTALL,
+    )
+    if tags_match:
+        raw_tags = tags_match.group(1).strip()
+        yt_tags = [t.lstrip("#").strip() for t in raw_tags.split(",") if t.strip()]
+
+    if yt_title or yt_desc or yt_tags:
+        return {
+            "is_structured": True,
+            "title": yt_title,
+            "description": yt_desc,
+            "tags": yt_tags,
+        }
+
+    return {"is_structured": False, "raw": text}
+
+
 def upload_video_to_gemini(video_path: str, api_key: str) -> Optional[Dict[str, str]]:
-    """Uploads the MP4 to Gemini File API and waits until it is ACTIVE so Gemini can watch/listen to it."""
     if not os.path.isfile(video_path):
         return None
     file_size = os.path.getsize(video_path)
@@ -73,13 +121,14 @@ def upload_video_to_gemini(video_path: str, api_key: str) -> Optional[Dict[str, 
     if fin_resp.status_code != 200:
         return None
 
-    file_info = fin_resp.json().get("file", {})
+    res_json = fin_resp.json()
+    file_info = res_json.get("file", res_json)
     file_uri = file_info.get("uri")
     file_name = file_info.get("name")
     if not file_uri or not file_name:
         return None
 
-    for _ in range(20):
+    for _ in range(25):
         state = file_info.get("state")
         if state == "ACTIVE":
             return {"uri": file_uri, "name": file_name}
@@ -91,7 +140,8 @@ def upload_video_to_gemini(video_path: str, api_key: str) -> Optional[Dict[str, 
             timeout=15,
         )
         if poll.status_code == 200:
-            file_info = poll.json()
+            p_json = poll.json()
+            file_info = p_json.get("file", p_json)
 
     return None
 
@@ -106,34 +156,60 @@ def delete_gemini_file(file_name: str, api_key: str) -> None:
         pass
 
 
-def generate_seo_metadata(
-    keys: List[str], context_text: str, video_path: str = ""
+def compare_or_generate_seo(
+    keys: List[str], user_caption: str, video_path: str = ""
 ) -> Dict[str, Any]:
-    has_text = bool(context_text.strip())
+    parsed_copy = parse_structured_post_copy(user_caption)
+    has_draft = bool(user_caption.strip())
 
-    if has_text:
+    if parsed_copy.get("is_structured"):
+        draft_summary = (
+            f"Title: {parsed_copy.get('title', '')}\n"
+            f"Description:\n{parsed_copy.get('description', '')}\n"
+            f"Tags: {', '.join(parsed_copy.get('tags', []))}"
+        )
         prompt = (
-            "Generate viral YouTube Shorts SEO metadata in Malayalam based on this topic/script/caption:\n"
-            f"{context_text}\n\n"
-            "Rules:\n"
-            "1. Title MUST be catchy, emotional/curiosity-driven in Malayalam script (under 90 characters).\n"
-            "2. Description MUST be in Malayalam with trending Malayalam & English hashtags (#MalayalamShorts #Nostalgia #Kerala etc.).\n"
-            "3. Tags should mix Malayalam script and Manglish/English search keywords.\n"
+            "Watch and listen carefully to the attached video.\n"
+            "The creator provided structured YouTube Shorts metadata:\n"
+            f"---\n{draft_summary}\n---\n\n"
+            "TASK:\n"
+            "1. Compare this Title, Description, and Tags against the actual video content.\n"
+            "2. If they accurately match the video and are high-quality, KEEP them intact (decision: 'kept').\n"
+            "3. Only if there is a factual mismatch with the video or missing key Malayalam/English tags, MODIFY and refine them (decision: 'modified').\n"
             "Return ONLY valid JSON with keys:\n"
-            '{"title": "Malayalam SEO title under 90 chars", '
-            '"description": "Malayalam description with trending keywords and hashtags", '
-            '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"]}'
+            '{"decision": "kept or modified", '
+            '"reason": "short Malayalam note explaining why kept or modified", '
+            '"title": "Final YouTube title under 95 chars", '
+            '"description": "Final YouTube description with hashtags", '
+            '"tags": ["tag1", "tag2", ...]}'
+        )
+    elif has_draft:
+        prompt = (
+            "Watch and listen carefully to the attached video.\n"
+            "The creator provided this caption/SEO note:\n"
+            f"---\n{user_caption}\n---\n\n"
+            "TASK:\n"
+            "1. Compare the creator's caption against what actually happens and is spoken in the video.\n"
+            "2. If it is already a strong, complete YouTube title/description matching the video, KEEP it (decision: 'kept'); otherwise expand/optimize it into a viral Malayalam YouTube Shorts title, description with hashtags, and 15 tags (decision: 'modified').\n"
+            "Return ONLY valid JSON with keys:\n"
+            '{"decision": "kept or modified", '
+            '"reason": "short Malayalam note explaining why kept or modified", '
+            '"title": "Final Malayalam SEO title under 95 chars", '
+            '"description": "Final Malayalam description with hashtags", '
+            '"tags": ["tag1", "tag2", ...]}'
         )
     else:
         prompt = (
-            "Watch and listen carefully to the attached video to understand its exact story, narration, and topic.\n"
-            "Then generate viral YouTube Shorts SEO metadata in Malayalam for this video.\n\n"
-            "Rules:\n"
-            "1. Title MUST be catchy and in Malayalam script reflecting what happens/is spoken in the video (under 90 characters).\n"
-            "2. Description MUST summarize the video in Malayalam and include trending Malayalam & English hashtags (#MalayalamShorts #Kerala etc.).\n"
-            "3. Tags should mix Malayalam script and Manglish/English search keywords relevant to the video's actual content.\n"
+            "Watch and listen carefully to the attached video to understand the full Malayalam story, narration, characters, and emotion.\n"
+            "Generate viral YouTube Shorts SEO metadata in Malayalam based on the actual video content.\n\n"
+            "STRICT RULES:\n"
+            "1. Title MUST be catchy, emotional/curiosity-driven in Malayalam script reflecting the exact story in the video (under 90 characters). NEVER output generic English words like 'Story'.\n"
+            "2. Description MUST summarize the video's story in natural Malayalam and include trending Malayalam & English hashtags (#MalayalamShorts #Kerala #Nostalgia etc.).\n"
+            "3. Tags should mix Malayalam script and Manglish/English search keywords relevant to the video.\n"
             "Return ONLY valid JSON with keys:\n"
-            '{"title": "Malayalam SEO title under 90 chars", '
+            '{"decision": "auto_generated", '
+            '"reason": "വീഡിയോയിലെ കഥ അനലൈസ് ചെയ്ത് തയ്യാറാക്കിയത്", '
+            '"title": "Malayalam SEO title under 90 chars", '
             '"description": "Malayalam description with trending keywords and hashtags", '
             '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"]}'
         )
@@ -142,9 +218,12 @@ def generate_seo_metadata(
 
     for key in keys:
         uploaded_file: Optional[Dict[str, str]] = None
-        if not has_text and video_path:
-            print("No caption found. Uploading video to Gemini to detect topic...")
+        if video_path:
+            print("Uploading video to Gemini to analyze audio & visuals...")
             uploaded_file = upload_video_to_gemini(video_path, key)
+
+        if video_path and uploaded_file is None:
+            continue
 
         parts: List[Dict[str, Any]] = []
         if uploaded_file:
@@ -173,13 +252,22 @@ def generate_seo_metadata(
             if uploaded_file:
                 delete_gemini_file(uploaded_file["name"], key)
 
-        if not has_text and uploaded_file is None:
-            break
+    if parsed_copy.get("is_structured"):
+        return {
+            "decision": "kept_direct",
+            "reason": "നൽകിയ YouTube SEO ഫോർമാറ്റ് നേരിട്ട് ഉപയോഗിച്ചു",
+            "title": parsed_copy.get("title") or "മലയാളം ഷോർട്ട് വീഡിയോ | Malayalam Shorts",
+            "description": parsed_copy.get("description") or "",
+            "tags": parsed_copy.get("tags") or ["malayalam shorts", "kerala"],
+        }
 
-    fallback_title = (context_text[:85] or "മലയാളം ഷോർട്ട് വീഡിയോ | Malayalam Shorts").strip()
+    first_line = user_caption.splitlines()[0].strip() if has_draft else ""
+    fallback_title = (first_line[:85] or "ഹൃദയസ്പർശിയായ മലയാളം കഥ | Malayalam Shorts").strip()
     return {
+        "decision": "fallback",
+        "reason": "Fallback metadata used",
         "title": fallback_title,
-        "description": f"{context_text}\n\n#MalayalamShorts #Kerala #Trending #Viral #Shorts",
+        "description": f"{user_caption}\n\n#MalayalamShorts #Kerala #MalayalamStory #Viral #Shorts".strip(),
         "tags": ["malayalam shorts", "kerala", "malayalam story", "trending", "viral", "shorts"],
     }
 
@@ -198,7 +286,6 @@ def download_from_google_drive(url: str, out_mp4: str) -> None:
     resp = session.get(direct_url, stream=True, timeout=180)
     resp.raise_for_status()
 
-    # Check if Google Drive returned an HTML virus-scan warning page for larger files
     content_type = resp.headers.get("Content-Type", "")
     if "text/html" in content_type:
         html_text = resp.text
@@ -227,7 +314,7 @@ def download_from_google_drive(url: str, out_mp4: str) -> None:
                 f.write(chunk)
 
     if os.path.getsize(out_mp4) < 5000:
-        raise RuntimeError("Downloaded file is too small or Google Drive link is not publicly accessible ('Anyone with the link').")
+        raise RuntimeError("Google Drive link is not publicly accessible ('Anyone with the link').")
 
 
 def download_video_if_needed(out_mp4: str) -> str:
@@ -284,24 +371,24 @@ def download_video_if_needed(out_mp4: str) -> str:
     raise RuntimeError("No valid video_url or Telegram file_id provided for YouTube upload.")
 
 
-def upload_to_youtube(video_path: str, seo: Dict[str, Any]) -> str:
+def upload_to_youtube(video_path: str, seo: Dict[str, Any], thumb_path: str = "") -> str:
     creds = Credentials(
         token=None,
         refresh_token=os.environ["YOUTUBE_REFRESH_TOKEN"],
         token_uri="https://oauth2.googleapis.com/token",
         client_id=os.environ["YOUTUBE_CLIENT_ID"],
         client_secret=os.environ["YOUTUBE_CLIENT_SECRET"],
-        scopes=["https://www.googleapis.com/auth/youtube.upload"],
+        scopes=["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube"],
     )
     youtube = build("youtube", "v3", credentials=creds)
 
     tags = seo.get("tags") if isinstance(seo.get("tags"), list) else []
-    clean_tags = [str(t).lstrip("#").strip() for t in tags if str(t).strip()][:15]
+    clean_tags = [str(t).lstrip("#").strip() for t in tags if str(t).strip()][:20]
     privacy = os.environ.get("YOUTUBE_PRIVACY_STATUS", "public").strip() or "public"
 
     body = {
         "snippet": {
-            "title": str(seo.get("title", "Video"))[:100],
+            "title": str(seo.get("title", "മലയാളം ഷോർട്ട് വീഡിയോ"))[:100],
             "description": str(seo.get("description", ""))[:4900],
             "tags": clean_tags,
             "categoryId": "24",
@@ -309,6 +396,7 @@ def upload_to_youtube(video_path: str, seo: Dict[str, Any]) -> str:
         "status": {
             "privacyStatus": privacy,
             "selfDeclaredMadeForKids": False,
+            "containsSyntheticMedia": True,
         },
     }
 
@@ -319,6 +407,16 @@ def upload_to_youtube(video_path: str, seo: Dict[str, Any]) -> str:
         _, response = request.next_chunk()
 
     vid_id = response.get("id", "")
+    if vid_id and thumb_path and os.path.isfile(thumb_path):
+        try:
+            youtube.thumbnails().set(
+                videoId=vid_id,
+                media_body=MediaFileUpload(thumb_path, mimetype="image/jpeg"),
+            ).execute()
+            print("Custom thumbnail uploaded successfully.")
+        except Exception as e:
+            print("Thumbnail upload skipped/failed:", e)
+
     return f"https://youtube.com/watch?v={vid_id}" if vid_id else ""
 
 
@@ -330,25 +428,32 @@ def main() -> None:
     os.makedirs("output", exist_ok=True)
     mp4_path = download_video_if_needed("output/video.mp4")
 
-    context_text = os.environ.get("INPUT_TEXT", "").strip()
+    user_seo = os.environ.get("CAPTION", "").strip() or os.environ.get("INPUT_TEXT", "").strip()
+    thumb_path = os.environ.get("THUMBNAIL_PATH", "").strip()
+
     payload_raw = os.environ.get("EVENT_PAYLOAD", "")
-    if not context_text and payload_raw and payload_raw != "null":
+    if payload_raw and payload_raw != "null":
         payload = json.loads(payload_raw)
-        context_text = str(
-            payload.get("caption") or payload.get("text") or payload.get("title") or ""
-        ).strip()
+        if not user_seo:
+            user_seo = str(payload.get("caption") or payload.get("text") or "").strip()
+        if not thumb_path:
+            thumb_path = str(payload.get("thumbnail_path") or "").strip()
 
-    if not context_text and os.path.isfile("output/script.txt"):
-        with open("output/script.txt", "r", encoding="utf-8") as f:
-            context_text = f.read().strip()
-
-    seo = generate_seo_metadata(keys, context_text, video_path=mp4_path)
-    yt_url = upload_to_youtube(mp4_path, seo)
+    seo = compare_or_generate_seo(keys, user_seo, video_path=mp4_path)
+    yt_url = upload_to_youtube(mp4_path, seo, thumb_path=thumb_path)
 
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if bot_token and chat_id:
-        msg = f"✅ Uploaded to YouTube!\nTitle: {seo.get('title')}\nLink: {yt_url}"
+        thumb_note = "\n🖼️ Custom Thumbnail: Set" if (thumb_path and os.path.isfile(thumb_path)) else ""
+        reason_note = f"\nℹ️ SEO ({seo.get('decision', '')}): {seo.get('reason', '')}" if seo.get("reason") else ""
+        msg = (
+            f"✅ Uploaded to YouTube!\n"
+            f"Title: {seo.get('title')}\n"
+            f"🤖 Altered/Synthetic AI Content: Yes"
+            f"{thumb_note}{reason_note}\n"
+            f"Link: {yt_url}"
+        )
         requests.post(
             f"https://api.telegram.org/bot{bot_token}/sendMessage",
             data={"chat_id": chat_id, "text": msg[:4000]},
