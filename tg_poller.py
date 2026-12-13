@@ -58,7 +58,6 @@ def lookup_suggestion_number(text):
 
 
 def fetch_updates_safely(offset):
-    # Ensure no active webhook blocks getUpdates
     try:
         tg_api("deleteWebhook", {"drop_pending_updates": "false"})
     except Exception:
@@ -106,7 +105,7 @@ def main():
                 chat_id,
                 "✅ GitHub Direct Poller സജീവമാണ്! "
                 "ഓരോ മണിക്കൂറിലും വരുന്ന 12 ടോപ്പിക്കുകളിൽ നിന്ന് നമ്പർ (1–12) റിപ്ലൈ ചെയ്യാം, "
-                "അല്ലെങ്കിൽ സ്ക്രിപ്റ്റോ (Caption സഹിതം) വീഡിയോയോ അയക്കാം."
+                "20MB-യിൽ താഴെയുള്ള വീഡിയോ നേരിട്ടും, 20MB-യിൽ കൂടുതലുള്ള വീഡിയോ Google Drive ലിങ്ക് ആയും അയക്കാം."
             )
             continue
 
@@ -114,7 +113,34 @@ def main():
         child_env = os.environ.copy()
         child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
 
-        # 1. വീഡിയോ അയച്ചാൽ -> scripts/yt_upload.py
+        # 1. Google Drive / Direct Video URL അയച്ചാൽ (30MB+ വീഡിയോകൾക്ക്) -> scripts/yt_upload.py
+        if text and ("drive.google.com" in text or text.startswith(("http://", "https://"))):
+            parts = text.split(None, 1)
+            raw_url = parts[0].strip()
+            topic_hint = parts[1].strip() if len(parts) > 1 else ""
+            video_name = f"yt_{stamp}"
+
+            topic_msg = f"ടോപ്പിക്ക്: '{topic_hint[:60]}'" if topic_hint else "വീഡിയോയിൽ നിന്ന് ടോപ്പിക്ക് കണ്ടെത്തുന്നു"
+            send_msg(
+                chat_id,
+                f"🔗 വീഡിയോ ലിങ്ക് ലഭിച്ചു! ({topic_msg}) ഒറിജിനൽ ക്വാളിറ്റിയിൽ SEO ടൈറ്റിലോടെ YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു..."
+            )
+
+            payload = {
+                "video_url": raw_url,
+                "caption": topic_hint,
+                "video_name": video_name,
+                "chat_id": str(chat_id)
+            }
+            child_env["CAPTION"] = topic_hint
+            child_env["VIDEO_NAME"] = video_name
+            child_env["INPUT_VIDEO_URL"] = raw_url
+            child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
+
+            subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
+            continue
+
+        # 2. നേരിട്ട് വീഡിയോ അയച്ചാൽ (< 20MB) -> scripts/yt_upload.py
         video = msg.get("video") or msg.get("document") or msg.get("animation")
         if video and video.get("file_id"):
             file_id = video["file_id"]
@@ -123,7 +149,10 @@ def main():
 
             topic_hint = caption
             topic_msg = f"ടോപ്പിക്ക്: '{caption[:60]}'" if caption else "വീഡിയോയിൽ നിന്ന് ടോപ്പിക്ക് കണ്ടെത്തുന്നു"
-            send_msg(chat_id, f"📤 വീഡിയോ ലഭിച്ചു! ({topic_msg}) SEO ടൈറ്റിലും ഹാഷ്‌ടാഗും ഉണ്ടാക്കി YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു...")
+            send_msg(
+                chat_id,
+                f"📤 വീഡിയോ ലഭിച്ചു! ({topic_msg}) SEO ടൈറ്റിലും ഹാഷ്‌ടാഗും ഉണ്ടാക്കി YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു..."
+            )
 
             payload = {
                 "file_id": file_id,
@@ -142,7 +171,7 @@ def main():
             subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
             continue
 
-        # 2. സജഷൻ നമ്പർ (1-12) അല്ലെങ്കിൽ സ്ക്രിപ്റ്റ് ടെക്സ്റ്റ് അയച്ചാൽ -> scripts/audio_gen.py
+        # 3. സജഷൻ നമ്പർ (1-12) അല്ലെങ്കിൽ സ്ക്രിപ്റ്റ് ടെക്സ്റ്റ് അയച്ചാൽ -> scripts/audio_gen.py
         if text:
             picked = lookup_suggestion_number(text)
             if picked:
