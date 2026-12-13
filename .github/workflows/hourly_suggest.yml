@@ -2,10 +2,11 @@ name: Hourly Topic Suggestions (5 AM - 12 AM IST)
 
 on:
   schedule:
-    # 5:00 AM IST = 23:30 UTC (previous day), 12:00 AM midnight IST = 18:30 UTC
-    # Covers every hour from 05:00 IST to 00:00 IST (18:30 UTC to 02:30 UTC / 18:30 UTC to 23:30 UTC)
-    - cron: '30 18,19,20,21,22,23,0,1,2 * * *'
+    # Covers every hour from 05:00 AM IST (23:30 UTC) through 12:00 AM midnight IST (18:30 UTC)
+    - cron: '30 23,0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18 * * *'
   workflow_dispatch:
+  repository_dispatch:
+    types: [hourly_suggest]
 
 permissions:
   contents: write
