@@ -2,7 +2,7 @@ name: Telegram Direct Poller
 
 on:
   schedule:
-    - cron: '*/15 * * * *'
+    - cron: '*/1 * * * *'
   workflow_dispatch:
   repository_dispatch:
     types: [check_telegram]
