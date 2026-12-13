@@ -36,7 +36,7 @@ def call_gemini_json_or_text(keys: List[str], prompt: str) -> str:
                 resp = requests.post(
                     f"{url}?key={key}",
                     json={"contents": [{"parts": [{"text": prompt}]}]},
-                    timeout=90,
+                    timeout=120,
                 )
                 if resp.status_code == 200:
                     data = resp.json()
@@ -68,15 +68,14 @@ def parse_package(raw: str, raw_input: str) -> Dict[str, str]:
         except Exception:
             pass
 
-    # Fallback if JSON wasn't cleanly returned
     clean_spoken = re.sub(r"\[.*?\]|\*.*?\*", "", raw).strip()
     return {
         "text_hook": raw_input[:45],
-        "spoken_script": clean_spoken[:1200] or raw_input,
+        "spoken_script": clean_spoken[:2500] or raw_input,
         "animation_prompt": (
-            f"Vertical 9:16 2D animated short video in Malayalam context for: {raw_input}. "
-            "Start immediately with a strong visual hook and open-view or expressive character action, "
-            "no 'hi guys' intro, smooth natural movement, consistent character design and colors throughout."
+            f"Vertical 9:16 2D animated story video (60 to 120 seconds) in Malayalam context for: {raw_input}. "
+            "Start immediately with a strong visual hook, no 'hi guys' intro, deeply expressive character faces, "
+            "natural hand gestures, emotional pauses, rich detailed surroundings, and consistent character styling throughout."
         ),
     }
 
@@ -84,24 +83,33 @@ def parse_package(raw: str, raw_input: str) -> Dict[str, str]:
 def generate_script_and_animation_prompt(keys: List[str], raw_input: str, category: str = "") -> Dict[str, str]:
     cat_line = f"Category: {category}\n" if category else ""
     prompt = (
-        "You are a viral Malayalam short-video (Reels/YouTube Shorts) scriptwriter and 2D animation prompt director.\n"
+        "You are a master Malayalam storyteller, viral short-video scriptwriter, and 2D animation director.\n"
         f"{cat_line}Topic / Script Input:\n{raw_input}\n\n"
-        "STRICT RULES FOR SPOKEN SCRIPT (spoken_script - this will be read aloud as TTS audio):\n"
-        "1. Language: Natural, engaging Malayalam (use spoken Malayalam words where appropriate so TTS sounds human and emotional/funny/curious as fitting).\n"
-        "2. NO boring intro like 'ഹായ് ഗയ്സ്', 'നമസ്കാരം', or channel intros. Start directly with the hook.\n"
-        "3. Follow the exact viral structure: HOOK -> VALUE -> SOLUTION -> CTA.\n"
-        "   - HOOK: Grab attention immediately in the first 3 seconds. Verbal hook MUST be under 12 words, using a mistake/mistake-warning, a specific number, a surprising result, a sharp question, or a hidden secret.\n"
-        "   - VALUE: Explain the core emotion, nostalgia memory, reason/fact, open-view inner working, or funny situation clearly without filler.\n"
-        "   - SOLUTION: Deliver a clear insight, resolution, inner working explanation, or punchline/payoff.\n"
-        "   - CTA: End with ONE clear call-to-action (an easy meaningful comment question, or a natural reason to share/save).\n"
-        "4. spoken_script must contain ONLY the spoken words (narration or dialogue lines). NO emojis, NO markdown asterisks (**), NO stage directions in brackets.\n\n"
-        "STRICT RULES FOR ANIMATION PROMPT (animation_prompt - for Claude animation skill):\n"
-        "1. Write a single rich, cohesive prompt (no timing labels like '0:00-0:03' and no 'Scene 1/2/3' headers) for a 9:16 vertical animated video.\n"
-        "2. Include: Visual Hook in the first 3 seconds, exact Text Hook overlay text, consistent character/object/cutaway styling (if open-view/working principle, show clear cutaway/exploded inner parts; if comedy/emotional/nostalgia, show clear expressions, gestures, and props), smooth natural walking/hand motions, and closing visual matching the CTA.\n\n"
+        "TARGET LENGTH & DEPTH (VERY IMPORTANT):\n"
+        "- Do NOT rush or summarize the story in 2-3 lines! Write a rich, deeply immersive, detailed script that takes **50 seconds to 2 minutes (140 to 230 Malayalam words)** to narrate naturally without dragging.\n"
+        "- Immerse the listener completely in the exact mood of the category:\n"
+        "  * If Sentimental or Emotional: Build real human depth—describe small physical gestures (holding trembling hands, eyes welling up, nostalgic silence), vivid memories from the past, heartfelt conversation, and an emotional realization that touches the heart.\n"
+        "  * If Nostalgia (80s/90s): Paint sensory details of old Kerala childhood—rain on tiled roofs, school days, simple joys, old snacks, and innocent friendships.\n"
+        "  * If Working Principle / Open View: Walk step-by-step inside the machine/device (cutaway view), explaining clearly how each internal component works together from start to finish.\n"
+        "  * If Fact / Reason: Build curiosity, bust common myths, and explain the fascinating science or real-life reason clearly with relatable examples.\n"
+        "  * If Comedy: Build up a relatable funny situation with witty back-and-forth dialogue, escalating confusion, and a hilarious final punchline.\n\n"
+        "STRICT VIRAL STRUCTURE (HOOK -> VALUE -> SOLUTION -> CTA):\n"
+        "1. NO boring intro like 'ഹായ് ഗയ്സ്', 'നമസ്കാരം', or channel greetings. Start directly on frame 1.\n"
+        "2. HOOK (First 3 seconds): A sharp, gripping opening sentence under 12 words (using a mistake, number, surprising result, deep question, or secret).\n"
+        "3. VALUE (Middle 40–90 seconds): Unfold the story, emotions, memories, or inner mechanics in rich, engaging detail with zero filler.\n"
+        "4. SOLUTION / CLIMAX: Deliver the emotional payoff, key insight, or comedy punchline.\n"
+        "5. CTA (Ending): End with ONE natural, compelling call-to-action (a meaningful question to spark comments, or a reason to share with someone special).\n\n"
+        "FORMATTING RULES FOR spoken_script:\n"
+        "- Write in natural, expressive spoken Malayalam so Gemini TTS reads it with real emotion and rhythm.\n"
+        "- Output ONLY the spoken narration/dialogue lines. NO emojis, NO markdown asterisks (**), NO bracketed stage directions like [crying] or (music).\n"
+        "- Avoid writing dashes attached to Malayalam suffixes (write '2000-ത്തിൽ' instead of '2000-യിൽ' or write numbers clearly in Malayalam words if needed so TTS pronounces them smoothly).\n\n"
+        "STRICT RULES FOR animation_prompt (for Claude 2D animation skill):\n"
+        "- Write ONE single unified, detailed animation prompt (no section headers like 'Scene 1/2/3' and no timestamps like '0:00-0:05') for a 9:16 vertical animated video lasting 60 to 120 seconds.\n"
+        "- Include: Strong Visual Hook in the opening moment, exact Malayalam Text Hook overlay, consistent character outfits/appearances, detailed emotional facial expressions, natural hand movements (e.g., holding hands, wiping tears, pointing at cutaway parts), rich Kerala/contextual backgrounds, and a closing visual matching the CTA.\n\n"
         "Return ONLY valid JSON with keys:\n"
         '{"text_hook": "short catchy Malayalam screen hook", '
-        '"spoken_script": "clean Malayalam script ready for TTS", '
-        '"animation_prompt": "single unified animation prompt for Claude"}'
+        '"spoken_script": "detailed 140-230 word Malayalam script ready for TTS", '
+        '"animation_prompt": "single unified detailed animation prompt for Claude"}'
     )
     raw = call_gemini_json_or_text(keys, prompt)
     return parse_package(raw, raw_input)
@@ -129,7 +137,7 @@ def call_gemini_tts_wav(keys: List[str], spoken_text: str, out_wav: str) -> None
                             },
                         },
                     }
-                    resp = requests.post(f"{url}?key={key}", json=payload, timeout=90)
+                    resp = requests.post(f"{url}?key={key}", json=payload, timeout=150)
                     if resp.status_code == 200:
                         data = resp.json()
                         parts = data.get("candidates", [{}])[0].get("content", {}).get("parts", [])
@@ -152,11 +160,14 @@ def call_gemini_tts_wav(keys: List[str], spoken_text: str, out_wav: str) -> None
 def send_telegram_message(token: str, chat_id: str, text: str) -> None:
     if not token or not chat_id:
         return
-    requests.post(
-        f"https://api.telegram.org/bot{token}/sendMessage",
-        data={"chat_id": chat_id, "text": text[:4000]},
-        timeout=30,
-    )
+    # Split long messages safely if over 3800 chars
+    chunks = [text[i:i + 3800] for i in range(0, len(text), 3800)]
+    for chunk in chunks:
+        requests.post(
+            f"https://api.telegram.org/bot{token}/sendMessage",
+            data={"chat_id": chat_id, "text": chunk},
+            timeout=30,
+        )
 
 
 def send_telegram_audio(token: str, chat_id: str, audio_path: str, caption: str) -> None:
@@ -167,7 +178,7 @@ def send_telegram_audio(token: str, chat_id: str, audio_path: str, caption: str)
             f"https://api.telegram.org/bot{token}/sendAudio",
             data={"chat_id": chat_id, "caption": caption[:1000]},
             files={"audio": f},
-            timeout=90,
+            timeout=120,
         )
 
 
@@ -213,7 +224,7 @@ def main() -> None:
     send_telegram_message(bot_token, chat_id, f"📝 Script (Hook → Value → Solution → CTA):\n\n{hook_header}{spoken_script}")
     send_telegram_audio(bot_token, chat_id, wav_path, "🎧 Generated Audio")
     send_telegram_message(bot_token, chat_id, f"🎬 Claude Animation Prompt:\n\n{anim_prompt}")
-    print("Script, audio, and animation prompt generated and sent to Telegram.")
+    print("Detailed script, audio, and animation prompt generated and sent to Telegram.")
 
 
 if __name__ == "__main__":
