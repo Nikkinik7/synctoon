@@ -8,6 +8,8 @@ import urllib.parse
 
 BOT_TOKEN = os.environ["TELEGRAM_BOT_TOKEN"]
 STATE_FILE = pathlib.Path(".tg_offset.json")
+SUGGESTIONS_FILE = pathlib.Path("output/suggestions.json")
+
 
 def tg_api(method, params=None):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
@@ -19,19 +21,40 @@ def tg_api(method, params=None):
     with urllib.request.urlopen(req, timeout=30) as resp:
         return json.loads(resp.read().decode("utf-8"))
 
+
 def send_msg(chat_id, text):
     try:
         tg_api("sendMessage", {"chat_id": chat_id, "text": text[:3500]})
     except Exception as e:
         print("Send error:", e)
 
+
 def save_offset(next_offset):
     STATE_FILE.write_text(json.dumps({"offset": next_offset}), encoding="utf-8")
-    # Telegram സെർവറിൽ നിന്നും പഴയ അപ്ഡേറ്റുകൾ ഉടൻ ക്ലിയർ ചെയ്യുന്നു (ഡ്യൂപ്ലിക്കേറ്റ് തടയാൻ)
     try:
         tg_api("getUpdates", {"offset": next_offset, "timeout": 1})
     except Exception:
         pass
+
+
+def lookup_suggestion_number(text):
+    cleaned = text.strip().rstrip(".!")
+    if not cleaned.isdigit():
+        return None
+    num = int(cleaned)
+    if num < 1 or num > 12:
+        return None
+    if not SUGGESTIONS_FILE.exists():
+        return None
+    try:
+        data = json.loads(SUGGESTIONS_FILE.read_text(encoding="utf-8"))
+        for item in data.get("items", []):
+            if int(item.get("num", -1)) == num:
+                return item
+    except Exception as e:
+        print("Suggestions read error:", e)
+    return None
+
 
 def main():
     offset = 0
@@ -47,7 +70,6 @@ def main():
         print("No new messages in Telegram.")
         return
 
-    # 1. പ്രോസസ്സ് തുടങ്ങുന്നതിന് മുമ്പ് തന്നെ offset അപ്ഡേറ്റ് ചെയ്ത് Telegram-ൽ ക്ലിയർ ചെയ്യുന്നു
     max_update_id = max(u["update_id"] for u in updates) + 1
     save_offset(max_update_id)
 
@@ -61,14 +83,19 @@ def main():
             continue
 
         if text.lower() in ["hi", "hello", "/start"]:
-            send_msg(chat_id, "✅ GitHub Direct Poller സജീവമാണ്! സ്ക്രിപ്റ്റോ (Caption സഹിതം) വീഡിയോയോ അയക്കാം.")
+            send_msg(
+                chat_id,
+                "✅ GitHub Direct Poller സജീവമാണ്! "
+                "ഓരോ മണിക്കൂറിലും വരുന്ന 12 ടോപ്പിക്കുകളിൽ നിന്ന് നമ്പർ (1–12) റിപ്ലൈ ചെയ്യാം, "
+                "അല്ലെങ്കിൽ സ്ക്രിപ്റ്റോ (Caption സഹിതം) വീഡിയോയോ അയക്കാം."
+            )
             continue
 
         stamp = time.strftime("%Y%m%d_%H%M%S")
         child_env = os.environ.copy()
         child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
 
-        # 2. വീഡിയോ അയച്ചാൽ -> scripts/upload.py
+        # 1. വീഡിയോ അയച്ചാൽ -> scripts/yt_upload.py
         video = msg.get("video") or msg.get("document") or msg.get("animation")
         if video and video.get("file_id"):
             file_id = video["file_id"]
@@ -76,10 +103,7 @@ def main():
             video_name = f"yt_{stamp}"
 
             topic_hint = caption
-            if not topic_hint and pathlib.Path("story.txt").exists():
-                topic_hint = pathlib.Path("story.txt").read_text(encoding="utf-8").strip()[:1000]
-
-            topic_msg = f"ടോപ്പിക്ക്: '{caption[:60]}'" if caption else "അവസാനത്തെ സ്ക്രിപ്റ്റ്/ജനറൽ ടോപ്പിക്ക്"
+            topic_msg = f"ടോപ്പിക്ക്: '{caption[:60]}'" if caption else "വീഡിയോയിൽ നിന്ന് ടോപ്പിക്ക് കണ്ടെത്തുന്നു"
             send_msg(chat_id, f"📤 വീഡിയോ ലഭിച്ചു! ({topic_msg}) SEO ടൈറ്റിലും ഹാഷ്‌ടാഗും ഉണ്ടാക്കി YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു...")
 
             payload = {
@@ -99,24 +123,42 @@ def main():
             subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
             continue
 
-        # 3. സ്ക്രിപ്റ്റ് ടെക്സ്റ്റ് അയച്ചാൽ -> scripts/audio_gen.py
+        # 2. സജഷൻ നമ്പർ (1-12) അല്ലെങ്കിൽ സ്ക്രിപ്റ്റ് ടെക്സ്റ്റ് അയച്ചാൽ -> scripts/audio_gen.py
         if text:
-            video_name = f"tg_story_{stamp}"
-            pathlib.Path("story.txt").write_text(text, encoding="utf-8")
-            send_msg(chat_id, f"🎧 സ്ക്രിപ്റ്റ് ലഭിച്ചു ({len(text)} അക്ഷരങ്ങൾ). Gemini TTS വഴി ഓഡിയോ നിർമ്മിക്കുന്നു...")
+            picked = lookup_suggestion_number(text)
+            if picked:
+                topic_text = picked["title"]
+                category_name = picked["category"]
+                send_msg(
+                    chat_id,
+                    f"🎯 നമ്പർ #{picked['num']} ({category_name}) തിരഞ്ഞെടുത്തു: {topic_text}\n"
+                    f"Hook → Value → Solution → CTA സ്ക്രിപ്റ്റും, ഓഡിയോയും, Claude അനിമേഷൻ പ്രോംപ്റ്റും തയ്യാറാക്കുന്നു..."
+                )
+            else:
+                topic_text = text
+                category_name = ""
+                send_msg(
+                    chat_id,
+                    f"🎧 സ്ക്രിപ്റ്റ്/ടോപ്പിക്ക് ലഭിച്ചു ({len(text)} അക്ഷരങ്ങൾ). "
+                    f"സ്ക്രിപ്റ്റും, ഓഡിയോയും, Claude അനിമേഷൻ പ്രോംപ്റ്റും നിർമ്മിക്കുന്നു..."
+                )
 
+            video_name = f"tg_story_{stamp}"
             payload = {
-                "story": text,
-                "prompt": text,
+                "story": topic_text,
+                "prompt": topic_text,
+                "category": category_name,
                 "video_name": video_name,
                 "chat_id": str(chat_id)
             }
-            child_env["STORY_TEXT"] = text
-            child_env["INPUT_TEXT"] = text
+            child_env["STORY_TEXT"] = topic_text
+            child_env["INPUT_TEXT"] = topic_text
+            child_env["TOPIC_CATEGORY"] = category_name
             child_env["VIDEO_NAME"] = video_name
             child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
 
             subprocess.run(["python3", "-u", "scripts/audio_gen.py"], env=child_env, check=True)
+
 
 if __name__ == "__main__":
     main()
