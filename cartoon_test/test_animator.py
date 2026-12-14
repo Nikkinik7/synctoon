@@ -1,40 +1,13 @@
 import asyncio
-import json
 import math
 import os
-import random
-import re
 import subprocess
-import urllib.parse
-import urllib.request
 import numpy as np
-from PIL import Image, ImageDraw, ImageFont, ImageFilter
+from PIL import Image, ImageDraw, ImageFont
 import edge_tts
-from google import genai
 
-
-def get_gemini_api_key():
-    keys_list = os.environ.get("GEMINI_API_KEYS", "").strip()
-    if keys_list:
-        first_key = keys_list.split(",")[0].strip()
-        if first_key:
-            return first_key
-
-    for i in range(1, 6):
-        k = os.environ.get(f"GEMINI_API_KEY_{i}", "").strip()
-        if k:
-            return k
-
-    return os.environ.get("GEMINI_API_KEY", "").strip()
-
-
-GEMINI_API_KEY = get_gemini_api_key()
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-
-# പൂർണ്ണമായും പുതിയൊരു കഥയ്ക്കുള്ള ഡിഫോൾട്ട് ടോപ്പിക്
-DEFAULT_TOPIC = "രാത്രിയിൽ ഇരുണ്ട കാട്ടിൽ വഴിതെറ്റിയ ഒരു സഞ്ചാരിയെ നൂറുകണക്കിന് മിന്നാമിന്നികൾ ചേർന്ന് സുരക്ഷിതമായി ഗ്രാമത്തിൽ എത്തിക്കുന്ന അത്ഭുതകഥ"
-TOPIC = os.environ.get("TEST_TOPIC", "").strip() or DEFAULT_TOPIC
 
 WORK_DIR = "cartoon_test/build"
 os.makedirs(WORK_DIR, exist_ok=True)
@@ -44,132 +17,58 @@ W, H = 1080, 1920
 FPS = 30
 
 
-def find_malayalam_font(size=46):
+def find_malayalam_font(size=42):
     font_candidates = [
         "/usr/share/fonts/truetype/noto/NotoSansMalayalam-Bold.ttf",
         "/usr/share/fonts/truetype/noto/NotoSansMalayalam-Regular.ttf",
         "/usr/share/fonts/opentype/noto/NotoSansMalayalam-Bold.otf",
-        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+        "/usr/share/fonts/truetype/malayalam/Rachana-Bold.ttf",
+        "/usr/share/fonts/truetype/malayalam/Meera-Regular.ttf",
     ]
     for path in font_candidates:
         if os.path.exists(path):
+            print("Loaded Malayalam font:", path)
             return ImageFont.truetype(path, size)
+    print("WARNING: Malayalam font not found, using default")
     return ImageFont.load_default()
 
 
-def generate_story_scenes(topic):
-    if not GEMINI_API_KEY:
-        raise RuntimeError("No Gemini API key found.")
-
-    client = genai.Client(api_key=GEMINI_API_KEY)
-    prompt = f"""
-    You are a 2D animated story director. Create a completely original, engaging 4-scene short story in Malayalam based on this topic:
-    "{topic}"
-
-    Return ONLY valid JSON (no markdown fences) as a list of 4 scene objects.
-    Each scene object must have:
-    - "narration_ml": Engaging Malayalam voiceover sentence (12 to 18 words, natural storytelling tone, no dashes after numbers).
-    - "visual_prompt": Detailed 2D storybook cartoon illustration description in English matching the exact objects, characters, and background of this scene (vertical 9:16 composition, vibrant Disney/Ghibli-inspired 2D illustration style, no text in image).
-    - "camera_motion": One of ["zoom_in", "zoom_out", "pan_right", "pan_left"]
-    - "overlay_effect": One of ["fireflies", "rain", "snow", "birds", "sparkles"] matching the scene mood.
-    """
-
-    models_to_try = [
-        "gemini-3.5-flash-lite",
-        "gemini-3.8-flash",
-        "gemini-2.5-flash-lite",
-        "gemini-3-flash-preview",
-    ]
-    last_err = None
-    for model_name in models_to_try:
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=prompt,
-            )
-            if response and response.text:
-                raw = response.text.strip()
-                raw = re.sub(r"^```json\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
-                scenes = json.loads(raw)
-                if isinstance(scenes, list) and len(scenes) >= 3:
-                    print(f"Story scenes generated successfully using {model_name}")
-                    return scenes[:4]
-        except Exception as e:
-            last_err = e
-            print(f"Model {model_name} failed: {e}")
-
-    raise RuntimeError(f"Gemini scene generation failed: {last_err}")
-
-
-def get_fallback_scenes():
-    return [
-        {
-            "narration_ml": "കൂരിരുട്ടുള്ള ഒരു രാത്രിയിൽ, വിജനമായ കാടിന് നടുവിൽ ഒറ്റപ്പെട്ടുപോയ അരുൺ മുന്നോട്ട് പോകാൻ വഴിയറിയാതെ നിന്നു.",
-            "visual_prompt": "2D storybook cartoon illustration of a young Indian traveler wearing a backpack holding a small torch, looking lost in a deep dark misty forest at night, tall ancient trees, moody blue moonlight, Ghibli style",
-            "camera_motion": "zoom_in",
-            "overlay_effect": "sparkles",
-        },
-        {
-            "narration_ml": "പെട്ടെന്ന് മരച്ചില്ലകൾക്കിടയിൽ നിന്ന് നൂറുകണക്കിന് മിന്നാമിന്നികൾ സ്വർണ്ണവെളിച്ചം പരത്തി അവന് ചുറ്റും പറന്നുവന്നു.",
-            "visual_prompt": "2D storybook cartoon illustration of hundreds of glowing golden fireflies emerging from dark forest bushes around a surprised young traveler, magical warm light illuminating the trees, vibrant 2D animation art",
-            "camera_motion": "pan_right",
-            "overlay_effect": "fireflies",
-        },
-        {
-            "narration_ml": "ഒരു സ്വർണ്ണപ്പാത പോലെ മുന്നിൽ പറന്നുനീങ്ങിയ ആ മിന്നാമിന്നികൾക്ക് പിന്നാലെ അവൻ വിശ്വാസത്തോടെ നടന്നു.",
-            "visual_prompt": "2D storybook cartoon illustration of a glowing trail of fireflies forming a bright path through a dark forest, a young man walking behind them with hope, cinematic 2D cartoon background",
-            "camera_motion": "zoom_out",
-            "overlay_effect": "fireflies",
-        },
-        {
-            "narration_ml": "ഒടുവിൽ കാടിന്റെ അതിര് കടന്ന് അവൻ തന്റെ ഗ്രാമത്തിലെ വെളിച്ചം കണ്ടു; ഇരുട്ടിലും പ്രതീക്ഷയുടെ വെളിച്ചം എപ്പോഴുമുണ്ടാകും.",
-            "visual_prompt": "2D storybook cartoon illustration of a traveler reaching the edge of a forest looking down at a warm glowing Kerala village with tiled roofs under a starry night sky, peaceful 2D animation style",
-            "camera_motion": "pan_left",
-            "overlay_effect": "birds",
-        },
-    ]
-
-
-print("1. Generating new story & dynamic scenes...")
-try:
-    scenes = generate_story_scenes(TOPIC)
-except Exception as e:
-    print("Using rich fallback story:", e)
-    scenes = get_fallback_scenes()
-
-
-def download_scene_image(prompt, index):
-    out_path = f"{WORK_DIR}/scene_{index}.jpg"
-    full_prompt = f"{prompt}, 2D cartoon illustration, expressive characters, rich detailed background, vertical 9:16, no text, no watermark"
-    encoded = urllib.parse.quote(full_prompt)
-    seed = random.randint(1000, 99999)
-    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&seed={seed}&nologo=true&model=flux"
-
-    try:
-        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
-        with urllib.request.urlopen(req, timeout=45) as resp:
-            data = resp.read()
-            if len(data) > 5000:
-                with open(out_path, "wb") as f:
-                    f.write(data)
-                img = Image.open(out_path).convert("RGB")
-                # Zoom margin-നു വേണ്ടി അല്പം വലുതാക്കി സൂക്ഷിക്കുന്നു
-                return img.resize((1240, 2200), Image.Resampling.LANCZOS)
-    except Exception as e:
-        print(f"Image fetch failed for scene {index}: {e}")
-
-    # Fallback gradient art if network times out
-    fallback = Image.new("RGB", (1240, 2200), (25, 35, 65))
-    draw = ImageDraw.Draw(fallback)
-    for y in range(2200):
-        c = int(25 + (y / 2200) * 60)
-        draw.line([(0, y), (1240, y)], fill=(c, c + 15, c + 45))
-    return fallback
+# പൂർണ്ണമായും പുതിയ 4-സീൻ കഥ (ഓരോ സീനിനും കൃത്യമായ action, expression, objects)
+SCENES = [
+    {
+        "narration": "നട്ടപ്പാതിരയ്ക്ക് കയ്യിലൊരു റാന്തൽ വിളക്കുമായി അരുൺ ഇരുണ്ട കാട്ടിലൂടെ നടക്കുകയായിരുന്നു.",
+        "bg_type": "dark_forest",
+        "action": "walk",
+        "expression": "worried",
+        "prop": "lantern",
+    },
+    {
+        "narration": "പെട്ടെന്ന് മുന്നിലെ വഴി രണ്ടായി പിരിഞ്ഞപ്പോൾ ഏത് വഴി പോകണമെന്നറിയാതെ അവൻ ആകെ പരിഭ്രമിച്ചു.",
+        "bg_type": "fork_road",
+        "action": "look_around",
+        "expression": "scared",
+        "prop": "lantern",
+    },
+    {
+        "narration": "അപ്പോഴാണ് വലിയ ആൽമരത്തിൽ നിന്ന് സ്വർണ്ണനിറമുള്ള മിന്നാമിന്നികൾ ഇറങ്ങിവന്ന് വഴി കാണിച്ചത്.",
+        "bg_type": "magic_tree",
+        "action": "walk_happy",
+        "expression": "amazed",
+        "prop": "fireflies",
+    },
+    {
+        "narration": "മിന്നാമിന്നികൾ കാണിച്ച വഴിയിലൂടെ നടന്ന് അവൻ സുരക്ഷിതമായി തന്റെ ഗ്രാമത്തിലെ വീട്ടിൽ തിരിച്ചെത്തി.",
+        "bg_type": "village_home",
+        "action": "wave_happy",
+        "expression": "happy",
+        "prop": "home_light",
+    },
+]
 
 
 async def generate_scene_audio(text, index):
     out_audio = f"{WORK_DIR}/voice_{index}.mp3"
-    communicate = edge_tts.Communicate(text, "ml-IN-MidhunNeural", rate="+4%")
+    communicate = edge_tts.Communicate(text, "ml-IN-MidhunNeural", rate="+3%")
     await communicate.save(out_audio)
     cmd = [
         "ffprobe",
@@ -185,24 +84,18 @@ async def generate_scene_audio(text, index):
     return out_audio, dur
 
 
-print("2. Generating scene visuals & Malayalam voiceovers...")
+print("1. Generating Malayalam Voiceovers for each scene...")
 scene_assets = []
-for idx, sc in enumerate(scenes):
-    print(f"   Preparing Scene {idx + 1}/{len(scenes)}...")
-    img = download_scene_image(sc["visual_prompt"], idx)
-    audio_path, dur = asyncio.run(generate_scene_audio(sc["narration_ml"], idx))
+for idx, sc in enumerate(SCENES):
+    audio_path, dur = asyncio.run(generate_scene_audio(sc["narration"], idx))
     scene_assets.append(
         {
-            "image": img,
+            **sc,
             "audio": audio_path,
-            "duration": dur + 0.35,
-            "narration": sc["narration_ml"],
-            "camera": sc.get("camera_motion", "zoom_in"),
-            "effect": sc.get("overlay_effect", "fireflies"),
+            "duration": dur + 0.4,
         }
     )
 
-# എല്ലാ സീനുകളുടെയും ഓഡിയോ ഒന്നിച്ച് ചേർക്കുന്നു
 concat_list = f"{WORK_DIR}/audio_list.txt"
 with open(concat_list, "w") as f:
     for item in scene_assets:
@@ -214,51 +107,251 @@ subprocess.run(
     check=True,
 )
 
-# ഒറിജിനാലിറ്റിക്ക് വേണ്ടി സോഫ്റ്റ് ആംബിയന്റ് ബാക്ക്ഗ്രൗണ്ട് മ്യൂസിക് ഉണ്ടാക്കി വോയിസുമായി മിക്സ് ചെയ്യുന്നു
-FINAL_AUDIO = f"{WORK_DIR}/final_mix.m4a"
 total_duration = sum(item["duration"] for item in scene_assets)
 
-bgm_cmd = [
-    "ffmpeg",
-    "-y",
-    "-i",
-    FULL_VOICE,
-    "-f",
-    "lavfi",
-    "-i",
-    f"sine=frequency=174:duration={total_duration + 1}",
-    "-f",
-    "lavfi",
-    "-i",
-    f"sine=frequency=261.6:duration={total_duration + 1}",
-    "-filter_complex",
-    "[1:a][2:a]amix=inputs=2,volume=0.04,afade=t=in:st=0:d=1.5[bgm];[0:a][bgm]amix=inputs=2:duration=first[out]",
-    "-map",
-    "[out]",
-    "-c:a",
-    "aac",
-    "-b:a",
-    "160k",
-    FINAL_AUDIO,
-]
-subprocess.run(bgm_cmd, check=True)
-
-# Particle / Moving Object generator (Fireflies, Rain, Snow, Birds)
-rng = np.random.default_rng(42)
-PARTICLES = [
-    {
-        "x": float(rng.uniform(0, W)),
-        "y": float(rng.uniform(0, H)),
-        "vx": float(rng.uniform(-40, 40)),
-        "vy": float(rng.uniform(-60, 60)),
-        "size": int(rng.integers(5, 14)),
-        "phase": float(rng.uniform(0, 6.28)),
-    }
-    for _ in range(45)
-]
+# ആംബിയന്റ് പശ്ചാത്തല സംഗീതം കൂടി ചേർക്കുന്നു
+FINAL_AUDIO = f"{WORK_DIR}/final_mix.m4a"
+subprocess.run(
+    [
+        "ffmpeg",
+        "-y",
+        "-i",
+        FULL_VOICE,
+        "-f",
+        "lavfi",
+        "-i",
+        f"sine=frequency=164.8:duration={total_duration + 1}",
+        "-filter_complex",
+        "[1:a]volume=0.035,afade=t=in:st=0:d=1[bgm];[0:a][bgm]amix=inputs=2:duration=first[out]",
+        "-map",
+        "[out]",
+        "-c:a",
+        "aac",
+        "-b:a",
+        "160k",
+        FINAL_AUDIO,
+    ],
+    check=True,
+)
 
 FONT_SUB = find_malayalam_font(42)
 FONT_TAG = find_malayalam_font(28)
+
+rng = np.random.default_rng(101)
+STARS = [(int(rng.integers(30, W - 30)), int(rng.integers(50, 750)), int(rng.integers(2, 6))) for _ in range(45)]
+FIREFLIES = [
+    {
+        "x": float(rng.uniform(100, W - 100)),
+        "y": float(rng.uniform(450, 1450)),
+        "phase": float(rng.uniform(0, 6.28)),
+    }
+    for _ in range(28)
+]
+
+
+def draw_tree(draw, x, base_y, scale=1.0, glowing=False):
+    trunk_w = int(46 * scale)
+    trunk_h = int(280 * scale)
+    draw.rectangle(
+        [x - trunk_w // 2, base_y - trunk_h, x + trunk_w // 2, base_y],
+        fill=(62, 39, 35),
+        outline=(30, 20, 15),
+        width=4,
+    )
+    canopy_color = (46, 125, 50) if glowing else (24, 58, 36)
+    highlight_color = (102, 187, 106) if glowing else (34, 78, 48)
+    r = int(150 * scale)
+    cy = base_y - trunk_h - int(40 * scale)
+    draw.ellipse([x - r, cy - r, x + r, cy + r], fill=canopy_color)
+    draw.ellipse([x - int(r * 1.2), cy - int(r * 0.5), x - int(r * 0.2), cy + int(r * 0.7)], fill=highlight_color)
+    draw.ellipse([x + int(r * 0.2), cy - int(r * 0.5), x + int(r * 1.2), cy + int(r * 0.7)], fill=highlight_color)
+
+
+def draw_background(draw, bg_type, local_t, global_t):
+    # രാത്രി ആകാശം
+    draw.rectangle([0, 0, W, H], fill=(14, 22, 42))
+
+    # ചന്ദ്രൻ
+    draw.ellipse([820, 140, 960, 280], fill=(255, 249, 196))
+    draw.ellipse([850, 130, 980, 260], fill=(14, 22, 42))
+
+    # നക്ഷത്രങ്ങൾ
+    for sx, sy, sr in STARS:
+        twinkle = 180 + int(75 * math.sin(global_t * 4 + sx))
+        draw.ellipse([sx - sr, sy - sr, sx + sr, sy + sr], fill=(255, 255, 230, twinkle))
+
+    # ദൂരെയുള്ള കുന്നുകൾ
+    draw.ellipse([-250, 980, 850, 1480], fill=(22, 42, 48))
+    draw.ellipse([300, 960, 1400, 1480], fill=(18, 36, 42))
+
+    # നിലം
+    ground_y = 1320
+    draw.rectangle([0, ground_y, W, H], fill=(28, 52, 32))
+
+    # നടക്കുമ്പോൾ പിന്നിലേക്ക് നീങ്ങുന്ന മരങ്ങൾ (Scrolling Parallax)
+    scroll_speed = 180 if bg_type in ["dark_forest", "magic_tree"] else 0
+    for i in range(4):
+        tx = int((i * 360 - local_t * scroll_speed) % (W + 300)) - 150
+        draw_tree(draw, tx, ground_y + 20, scale=0.85, glowing=(bg_type == "magic_tree"))
+
+    if bg_type == "fork_road":
+        # രണ്ടായി പിരിയുന്ന വഴി + ദിശാസൂചിക ബോർഡ്
+        draw.polygon([(420, H), (660, H), (570, ground_y), (510, ground_y)], fill=(93, 64, 55))
+        draw.polygon([(510, ground_y + 160), (540, ground_y + 160), (220, ground_y + 20), (180, ground_y + 20)], fill=(93, 64, 55))
+        draw.polygon([(540, ground_y + 160), (570, ground_y + 160), (900, ground_y + 20), (860, ground_y + 20)], fill=(93, 64, 55))
+        # Signpost
+        draw.rectangle([760, ground_y - 160, 778, ground_y + 30], fill=(121, 85, 72))
+        draw.polygon([(690, ground_y - 150), (770, ground_y - 150), (770, ground_y - 115), (690, ground_y - 115), (665, ground_y - 132)], fill=(215, 204, 200))
+        draw.polygon([(770, ground_y - 105), (850, ground_y - 105), (875, ground_y - 88), (850, ground_y - 70), (770, ground_y - 70)], fill=(215, 204, 200))
+
+    elif bg_type == "magic_tree":
+        # നടുവിൽ വലിയ മാന്ത്രിക ആൽമരം
+        draw_tree(draw, 780, ground_y + 40, scale=1.45, glowing=True)
+
+    elif bg_type == "village_home":
+        # ഗ്രാമത്തിലെ കേരളീയ വീട് + ജനാലയിലെ സ്വർണ്ണവെളിച്ചം
+        hx, hy = 720, ground_y + 30
+        draw.rectangle([hx - 170, hy - 210, hx + 170, hy], fill=(245, 235, 210), outline=(60, 40, 30), width=5)
+        draw.polygon([(hx - 210, hy - 210), (hx, hy - 350), (hx + 210, hy - 210)], fill=(183, 65, 45), outline=(60, 30, 20))
+        # വാതിൽ
+        draw.rectangle([hx - 35, hy - 130, hx + 35, hy], fill=(109, 76, 65), outline=(40, 25, 20), width=4)
+        # തിളങ്ങുന്ന ജനാലകൾ
+        draw.rectangle([hx - 130, hy - 140, hx - 70, hy - 80], fill=(255, 213, 79), outline=(60, 40, 30), width=4)
+        draw.rectangle([hx + 70, hy - 140, hx + 130, hy - 80], fill=(255, 213, 79), outline=(60, 40, 30), width=4)
+
+
+def draw_main_character(draw, action, expression, prop, local_t, global_t, is_speaking):
+    # ക്യാരക്ടറിന്റെ സ്ഥാനം (സീൻ അനുസരിച്ച് നീങ്ങുന്നു)
+    if action == "walk":
+        cx = 420 + int(math.sin(local_t * 2) * 25)
+    elif action == "walk_happy":
+        cx = 360 + int(min(local_t * 35, 140))
+    elif action == "wave_happy":
+        cx = 360
+    else:
+        cx = 460
+
+    cy = 1090
+    is_walking = action in ["walk", "walk_happy"]
+    bob = int(abs(math.sin(local_t * 10)) * 14) if is_walking else int(math.sin(local_t * 5) * 6)
+
+    # --- കാലുകൾ (Walking Leg Cycle Animation) ---
+    hip_y = cy + 250 + bob
+    if is_walking:
+        leg_swing = math.sin(local_t * 10) * 55
+        # ഇടതു കാൽ
+        lx = cx - int(leg_swing)
+        ly = hip_y + 185 - int(abs(math.cos(local_t * 10)) * 18)
+        draw.line([(cx - 30, hip_y), (lx, ly)], fill=(210, 155, 110), width=32)
+        draw.ellipse([lx - 28, ly - 12, lx + 28, ly + 16], fill=(62, 39, 35))
+        # വലതു കാൽ
+        rx = cx + int(leg_swing)
+        ry = hip_y + 185 - int(abs(math.sin(local_t * 10)) * 18)
+        draw.line([(cx + 30, hip_y), (rx, ry)], fill=(210, 155, 110), width=32)
+        draw.ellipse([rx - 28, ry - 12, rx + 28, ry + 16], fill=(62, 39, 35))
+    else:
+        draw.line([(cx - 35, hip_y), (cx - 40, hip_y + 185)], fill=(210, 155, 110), width=32)
+        draw.line([(cx + 35, hip_y), (cx + 40, hip_y + 185)], fill=(210, 155, 110), width=32)
+        draw.ellipse([cx - 68, hip_y + 173, cx - 12, hip_y + 201], fill=(62, 39, 35))
+        draw.ellipse([cx + 12, hip_y + 173, cx + 68, hip_y + 201], fill=(62, 39, 35))
+
+    # --- ഉടൽ (ഷർട്ട് & മടക്കിക്കുത്തിയ മുണ്ട്) ---
+    draw.rounded_rectangle(
+        [cx - 95, cy + bob, cx + 95, cy + 210 + bob],
+        radius=35,
+        fill=(255, 183, 77),
+        outline=(40, 30, 20),
+        width=5,
+    )
+    # മടക്കിക്കുത്തിയ മുണ്ട്
+    draw.rectangle(
+        [cx - 90, cy + 195 + bob, cx + 90, cy + 315 + bob],
+        fill=(255, 255, 255),
+        outline=(40, 40, 40),
+        width=5,
+    )
+    draw.line([cx - 90, cy + 295 + bob, cx + 90, cy + 295 + bob], fill=(218, 165, 32), width=10)
+
+    # --- ഇടതു കൈ (Gesture / Waving) ---
+    if action == "wave_happy":
+        wx = cx - 165 + int(math.sin(local_t * 14) * 35)
+        wy = cy - 45 + int(math.cos(local_t * 14) * 20) + bob
+        draw.line([(cx - 90, cy + 45 + bob), (wx, wy)], fill=(255, 183, 77), width=34)
+        draw.ellipse([wx - 22, wy - 22, wx + 22, wy + 22], fill=(224, 172, 130), outline=(40, 30, 20), width=4)
+    elif action == "look_around":
+        # തലയിൽ കൈ വെച്ച് ആലോചിക്കുന്നു
+        draw.line([(cx - 90, cy + 45 + bob), (cx - 140, cy - 30 + bob), (cx - 85, cy - 130 + bob)], fill=(255, 183, 77), width=32)
+    else:
+        arm_swing = int(math.sin(local_t * 10) * 45) if is_walking else int(math.sin(local_t * 5) * 15)
+        lx_hand = cx - 120 - arm_swing
+        ly_hand = cy + 175 + bob
+        draw.line([(cx - 90, cy + 45 + bob), (lx_hand, ly_hand)], fill=(255, 183, 77), width=34)
+        draw.ellipse([lx_hand - 22, ly_hand - 22, lx_hand + 22, ly_hand + 22], fill=(224, 172, 130), outline=(40, 30, 20), width=4)
+
+    # --- വലതു കൈ & റാന്തൽ വിളക്ക് (Lantern Prop) ---
+    rx_hand = cx + 145
+    ry_hand = cy + 135 + bob
+    draw.line([(cx + 90, cy + 45 + bob), (rx_hand, ry_hand)], fill=(255, 183, 77), width=34)
+    draw.ellipse([rx_hand - 22, ry_hand - 22, rx_hand + 22, ry_hand + 22], fill=(224, 172, 130), outline=(40, 30, 20), width=4)
+
+    if prop == "lantern":
+        swing_x = int(math.sin(local_t * 8) * 14)
+        lan_x = rx_hand + swing_x
+        lan_y = ry_hand + 65
+        # റാന്തലിന്റെ പ്രകാശവലയം
+        glow_r = 140 + int(math.sin(global_t * 15) * 15)
+        draw.ellipse([lan_x - glow_r, lan_y - glow_r, lan_x + glow_r, lan_y + glow_r], fill=(255, 220, 80, 65))
+        draw.line([(rx_hand, ry_hand + 15), (lan_x, lan_y - 35)], fill=(60, 60, 60), width=5)
+        draw.rounded_rectangle([lan_x - 26, lan_y - 35, lan_x + 26, lan_y + 35], radius=10, fill=(255, 235, 100), outline=(50, 40, 30), width=5)
+
+    # --- തല, മുടി & ഭാവങ്ങൾ ---
+    head_y = cy - 125 + bob
+    draw.ellipse([cx - 92, head_y - 102, cx + 92, head_y + 45], fill=(25, 25, 25))
+    draw.ellipse([cx - 82, head_y - 78, cx + 82, head_y + 88], fill=(224, 172, 130), outline=(40, 30, 20), width=5)
+
+    # കണ്ണുകൾ & പുരികങ്ങൾ (ഭാവത്തിനനുസരിച്ച് മാറുന്നു)
+    eye_shift = int(math.sin(local_t * 4) * 8) if action == "look_around" else 0
+    if (global_t % 3.2) > 3.05:
+        draw.line([(cx - 48, head_y - 12), (cx - 16, head_y - 12)], fill=(25, 25, 25), width=6)
+        draw.line([(cx + 16, head_y - 12), (cx + 48, head_y - 12)], fill=(25, 25, 25), width=6)
+    else:
+        draw.ellipse([cx - 50, head_y - 28, cx - 14, head_y + 4], fill=(255, 255, 255), outline=(25, 25, 25), width=4)
+        draw.ellipse([cx + 14, head_y - 28, cx + 50, head_y + 4], fill=(255, 255, 255), outline=(25, 25, 25), width=4)
+        draw.ellipse([cx - 38 + eye_shift, head_y - 18, cx - 24 + eye_shift, head_y - 4], fill=(15, 15, 15))
+        draw.ellipse([cx + 24 + eye_shift, head_y - 18, cx + 38 + eye_shift, head_y - 4], fill=(15, 15, 15))
+
+    # പുരികങ്ങൾ
+    if expression in ["worried", "scared"]:
+        draw.line([(cx - 52, head_y - 32), (cx - 16, head_y - 44)], fill=(25, 25, 25), width=6)
+        draw.line([(cx + 16, head_y - 44), (cx + 52, head_y - 32)], fill=(25, 25, 25), width=6)
+    else:
+        draw.arc([cx - 52, head_y - 45, cx - 14, head_y - 25], start=180, end=360, fill=(25, 25, 25), width=6)
+        draw.arc([cx + 14, head_y - 45, cx + 52, head_y - 25], start=180, end=360, fill=(25, 25, 25), width=6)
+
+    # മീശ & സംസാരിക്കുന്ന വായ
+    draw.arc([cx - 42, head_y + 16, cx + 42, head_y + 46], start=180, end=360, fill=(25, 25, 25), width=8)
+    mouth_open = abs(math.sin(global_t * 18)) * 22 if is_speaking else 4
+    draw.ellipse(
+        [cx - 24, head_y + 38, cx + 24, head_y + 42 + mouth_open],
+        fill=(180, 40, 40),
+        outline=(25, 25, 25),
+        width=4,
+    )
+
+
+def draw_fireflies_guide(draw, global_t, guide_mode=False):
+    for idx, f in enumerate(FIREFLIES):
+        if guide_mode:
+            # അരുണിന് മുന്നിൽ വഴി കാണിച്ചു പറക്കുന്ന മിന്നാമിന്നികൾ
+            fx = 550 + (idx * 18) % 450 + math.sin(global_t * 3 + f["phase"]) * 35
+            fy = 980 - ((idx * 12) % 320) + math.cos(global_t * 2.5 + f["phase"]) * 30
+        else:
+            fx = (f["x"] + math.sin(global_t * 1.8 + f["phase"]) * 60) % W
+            fy = (f["y"] + math.cos(global_t * 1.4 + f["phase"]) * 45) % 1350
+
+        glow = 150 + int(105 * math.sin(global_t * 6 + f["phase"]))
+        draw.ellipse([fx - 18, fy - 18, fx + 18, fy + 18], fill=(255, 230, 90, glow // 3))
+        draw.ellipse([fx - 7, fy - 7, fx + 7, fy + 7], fill=(255, 255, 180, glow))
 
 
 def wrap_text(draw, text, font, max_width):
@@ -279,83 +372,46 @@ def wrap_text(draw, text, font, max_width):
     return lines
 
 
-def render_scene_frame(asset, local_t, global_t):
-    dur = asset["duration"]
-    progress = min(max(local_t / dur, 0.0), 1.0)
-    base_img = asset["image"]  # 1240 x 2200
-    bw, bh = base_img.size
+def render_frame(asset, local_t, global_t):
+    img = Image.new("RGB", (W, H), (14, 22, 42))
+    draw = ImageDraw.Draw(img, "RGBA")
 
-    # 1. Dynamic Camera Motion (Ken Burns Zoom & Pan)
-    cam = asset["camera"]
-    if cam == "zoom_in":
-        scale = 1.0 + 0.12 * progress
-        crop_w, crop_h = int(W / scale * 1.14), int(H / scale * 1.14)
-        left = (bw - crop_w) // 2
-        top = (bh - crop_h) // 2
-    elif cam == "zoom_out":
-        scale = 1.12 - 0.12 * progress
-        crop_w, crop_h = int(W / scale * 1.14), int(H / scale * 1.14)
-        left = (bw - crop_w) // 2
-        top = (bh - crop_h) // 2
-    elif cam == "pan_right":
-        crop_w, crop_h = 1100, 1955
-        left = int((bw - crop_w) * progress)
-        top = (bh - crop_h) // 2
-    else:  # pan_left
-        crop_w, crop_h = 1100, 1955
-        left = int((bw - crop_w) * (1.0 - progress))
-        top = (bh - crop_h) // 2
+    # 1. സീനിനൊത്ത പശ്ചാത്തലം
+    draw_background(draw, asset["bg_type"], local_t, global_t)
 
-    frame = base_img.crop((left, top, left + crop_w, top + crop_h)).resize(
-        (W, H), Image.Resampling.BILINEAR
+    # 2. മെയിൻ ക്യാരക്ടർ & ഒബ്ജക്റ്റുകൾ
+    is_speaking = local_t < (asset["duration"] - 0.35)
+    draw_main_character(
+        draw,
+        asset["action"],
+        asset["expression"],
+        asset["prop"],
+        local_t,
+        global_t,
+        is_speaking,
     )
-    draw = ImageDraw.Draw(frame, "RGBA")
 
-    # 2. Story-Matched Moving Objects / Overlay Effects
-    effect = asset["effect"]
-    for p in PARTICLES:
-        if effect == "fireflies" or effect == "sparkles":
-            px = (p["x"] + math.sin(global_t * 1.5 + p["phase"]) * 65 + global_t * 25) % W
-            py = (p["y"] + math.cos(global_t * 1.2 + p["phase"]) * 50 - global_t * 30) % H
-            glow = int(140 + 115 * math.sin(global_t * 5 + p["phase"]))
-            r = p["size"]
-            draw.ellipse([px - r * 2, py - r * 2, px + r * 2, py + r * 2], fill=(255, 220, 80, glow // 3))
-            draw.ellipse([px - r, py - r, px + r, py + r], fill=(255, 250, 160, glow))
+    # 3. മിന്നാമിന്നികൾ (Scene 3 & 4-ൽ വഴി കാണിക്കുന്നു)
+    if asset["prop"] == "fireflies" or asset["bg_type"] == "village_home":
+        draw_fireflies_guide(draw, global_t, guide_mode=(asset["prop"] == "fireflies"))
 
-        elif effect == "rain":
-            rx = (p["x"] - global_t * 180) % W
-            ry = (p["y"] + global_t * 950) % H
-            draw.line([(rx, ry), (rx - 12, ry + 45)], fill=(200, 225, 255, 165), width=3)
+    # 4. പ്രോഗ്രസ് ബാർ & വാട്ടർമാർക്ക്
+    prog = min(global_t / total_duration, 1.0)
+    draw.rectangle([0, 0, W, 12], fill=(0, 0, 0, 140))
+    draw.rectangle([0, 0, int(W * prog), 12], fill=(255, 200, 50, 255))
+    draw.text((W - 240, 35), "Kuttettan Stories", font=FONT_TAG, fill=(255, 255, 255, 180))
 
-        elif effect == "snow":
-            sx = (p["x"] + math.sin(global_t * 2 + p["phase"]) * 40) % W
-            sy = (p["y"] + global_t * 180) % H
-            r = p["size"]
-            draw.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 255, 255, 200))
-
-        elif effect == "birds":
-            bx = (p["x"] + global_t * 140) % (W + 200) - 100
-            by = (p["y"] * 0.45) + math.sin(global_t * 4 + p["phase"]) * 18
-            wing = math.sin(global_t * 12 + p["phase"]) * 12
-            draw.line([(bx - 16, by - wing), (bx, by), (bx + 16, by - wing)], fill=(30, 30, 40, 210), width=4)
-
-    # 3. Top Story Progress Bar & Subtle Watermark
-    overall_prog = min(global_t / total_duration, 1.0)
-    draw.rectangle([0, 0, W, 12], fill=(0, 0, 0, 120))
-    draw.rectangle([0, 0, int(W * overall_prog), 12], fill=(255, 200, 50, 240))
-    draw.text((W - 230, 35), "Kuttettan Stories", font=FONT_TAG, fill=(255, 255, 255, 170))
-
-    # 4. Malayalam Dynamic Subtitles Box
+    # 5. മലയാളം സബ്‌ടൈറ്റിൽ ബോക്സ്
     lines = wrap_text(draw, asset["narration"], FONT_SUB, W - 140)
-    line_height = 58
+    line_height = 62
     box_h = len(lines) * line_height + 44
-    box_y = H - box_h - 150
+    box_y = H - box_h - 140
 
     draw.rounded_rectangle(
         [50, box_y, W - 50, box_y + box_h],
         radius=28,
-        fill=(10, 15, 25, 185),
-        outline=(255, 215, 90, 160),
+        fill=(10, 15, 25, 200),
+        outline=(255, 215, 90, 180),
         width=3,
     )
 
@@ -364,13 +420,13 @@ def render_scene_frame(asset, local_t, global_t):
         lw = bbox[2] - bbox[0]
         tx = (W - lw) // 2
         ty = box_y + 20 + idx_l * line_height
-        draw.text((tx + 2, ty + 2), line, font=FONT_SUB, fill=(0, 0, 0, 230))
+        draw.text((tx + 2, ty + 2), line, font=FONT_SUB, fill=(0, 0, 0, 240))
         draw.text((tx, ty), line, font=FONT_SUB, fill=(255, 255, 255, 255))
 
-    return np.array(frame)
+    return np.array(img)
 
 
-print(f"3. Rendering full HD animated story ({total_duration:.1f}s)...")
+print(f"2. Rendering {total_duration:.1f}s pure code-drawn animated story...")
 ffmpeg_cmd = [
     "ffmpeg",
     "-y",
@@ -412,11 +468,11 @@ try:
         for f_idx in range(scene_frames):
             local_t = f_idx / FPS
             global_t = global_frame / FPS
-            arr = render_scene_frame(asset, local_t, global_t)
+            arr = render_frame(asset, local_t, global_t)
             process.stdin.write(arr.tobytes())
             global_frame += 1
 except BrokenPipeError:
-    print("FFmpeg finished encoding stream.")
+    print("FFmpeg stream closed.")
 finally:
     if process.stdin:
         try:
@@ -425,9 +481,9 @@ finally:
             pass
     process.wait()
 
-print("4. Rendered successfully:", FINAL_VIDEO)
+print("3. Rendered successfully:", FINAL_VIDEO)
 
-full_caption_story = "\n".join([f"• {s['narration']}" for s in scene_assets])
+full_caption = "\n".join([f"• {s['narration']}" for s in scene_assets])
 
 
 def send_telegram_video(video_path, caption):
@@ -435,7 +491,6 @@ def send_telegram_video(video_path, caption):
         print("Telegram credentials missing.")
         return
 
-    print("5. Sending new animated story to Telegram...")
     curl_cmd = [
         "curl",
         "-s",
@@ -453,4 +508,4 @@ def send_telegram_video(video_path, caption):
     print("Telegram response:", res.stdout)
 
 
-send_telegram_video(FINAL_VIDEO, f"✨ New Dynamic Cartoon Story\n\n{full_caption_story}")
+send_telegram_video(FINAL_VIDEO, f"🎬 Pure Code-Drawn 2D Cartoon Story\n\n{full_caption}")
