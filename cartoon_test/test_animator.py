@@ -1,9 +1,14 @@
 import asyncio
+import json
 import math
 import os
+import random
+import re
 import subprocess
+import urllib.parse
+import urllib.request
 import numpy as np
-from PIL import Image, ImageDraw
+from PIL import Image, ImageDraw, ImageFont, ImageFilter
 import edge_tts
 from google import genai
 
@@ -26,25 +31,47 @@ def get_gemini_api_key():
 GEMINI_API_KEY = get_gemini_api_key()
 TELEGRAM_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-TOPIC = os.environ.get("TEST_TOPIC", "Mazhayathu muthasshi paranja pazhayoru katha").strip()
+
+# പൂർണ്ണമായും പുതിയൊരു കഥയ്ക്കുള്ള ഡിഫോൾട്ട് ടോപ്പിക്
+DEFAULT_TOPIC = "രാത്രിയിൽ ഇരുണ്ട കാട്ടിൽ വഴിതെറ്റിയ ഒരു സഞ്ചാരിയെ നൂറുകണക്കിന് മിന്നാമിന്നികൾ ചേർന്ന് സുരക്ഷിതമായി ഗ്രാമത്തിൽ എത്തിക്കുന്ന അത്ഭുതകഥ"
+TOPIC = os.environ.get("TEST_TOPIC", "").strip() or DEFAULT_TOPIC
 
 WORK_DIR = "cartoon_test/build"
 os.makedirs(WORK_DIR, exist_ok=True)
-
-AUDIO_FILE = f"{WORK_DIR}/voice.mp3"
 FINAL_VIDEO = f"{WORK_DIR}/cartoon_sample.mp4"
 
+W, H = 1080, 1920
+FPS = 30
 
-def generate_script(topic):
+
+def find_malayalam_font(size=46):
+    font_candidates = [
+        "/usr/share/fonts/truetype/noto/NotoSansMalayalam-Bold.ttf",
+        "/usr/share/fonts/truetype/noto/NotoSansMalayalam-Regular.ttf",
+        "/usr/share/fonts/opentype/noto/NotoSansMalayalam-Bold.otf",
+        "/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf",
+    ]
+    for path in font_candidates:
+        if os.path.exists(path):
+            return ImageFont.truetype(path, size)
+    return ImageFont.load_default()
+
+
+def generate_story_scenes(topic):
     if not GEMINI_API_KEY:
-        raise RuntimeError("No Gemini API key found in environment variables.")
+        raise RuntimeError("No Gemini API key found.")
 
     client = genai.Client(api_key=GEMINI_API_KEY)
     prompt = f"""
-    Create a very short 3-sentence engaging Malayalam story or fun fact about: "{topic}".
-    Keep it under 35 words total so the audio is around 12-15 seconds.
-    Avoid dashes after numbers so TTS reads naturally.
-    Return ONLY the Malayalam text, nothing else.
+    You are a 2D animated story director. Create a completely original, engaging 4-scene short story in Malayalam based on this topic:
+    "{topic}"
+
+    Return ONLY valid JSON (no markdown fences) as a list of 4 scene objects.
+    Each scene object must have:
+    - "narration_ml": Engaging Malayalam voiceover sentence (12 to 18 words, natural storytelling tone, no dashes after numbers).
+    - "visual_prompt": Detailed 2D storybook cartoon illustration description in English matching the exact objects, characters, and background of this scene (vertical 9:16 composition, vibrant Disney/Ghibli-inspired 2D illustration style, no text in image).
+    - "camera_motion": One of ["zoom_in", "zoom_out", "pan_right", "pan_left"]
+    - "overlay_effect": One of ["fireflies", "rain", "snow", "birds", "sparkles"] matching the scene mood.
     """
 
     models_to_try = [
@@ -61,139 +88,289 @@ def generate_script(topic):
                 contents=prompt,
             )
             if response and response.text:
-                print(f"Script generated using {model_name}")
-                return response.text.strip()
+                raw = response.text.strip()
+                raw = re.sub(r"^```json\s*|\s*```$", "", raw, flags=re.MULTILINE).strip()
+                scenes = json.loads(raw)
+                if isinstance(scenes, list) and len(scenes) >= 3:
+                    print(f"Story scenes generated successfully using {model_name}")
+                    return scenes[:4]
         except Exception as e:
             last_err = e
             print(f"Model {model_name} failed: {e}")
 
-    raise RuntimeError(f"All Gemini models failed: {last_err}")
+    raise RuntimeError(f"Gemini scene generation failed: {last_err}")
 
 
-print("1. Generating Malayalam script via Gemini...")
+def get_fallback_scenes():
+    return [
+        {
+            "narration_ml": "കൂരിരുട്ടുള്ള ഒരു രാത്രിയിൽ, വിജനമായ കാടിന് നടുവിൽ ഒറ്റപ്പെട്ടുപോയ അരുൺ മുന്നോട്ട് പോകാൻ വഴിയറിയാതെ നിന്നു.",
+            "visual_prompt": "2D storybook cartoon illustration of a young Indian traveler wearing a backpack holding a small torch, looking lost in a deep dark misty forest at night, tall ancient trees, moody blue moonlight, Ghibli style",
+            "camera_motion": "zoom_in",
+            "overlay_effect": "sparkles",
+        },
+        {
+            "narration_ml": "പെട്ടെന്ന് മരച്ചില്ലകൾക്കിടയിൽ നിന്ന് നൂറുകണക്കിന് മിന്നാമിന്നികൾ സ്വർണ്ണവെളിച്ചം പരത്തി അവന് ചുറ്റും പറന്നുവന്നു.",
+            "visual_prompt": "2D storybook cartoon illustration of hundreds of glowing golden fireflies emerging from dark forest bushes around a surprised young traveler, magical warm light illuminating the trees, vibrant 2D animation art",
+            "camera_motion": "pan_right",
+            "overlay_effect": "fireflies",
+        },
+        {
+            "narration_ml": "ഒരു സ്വർണ്ണപ്പാത പോലെ മുന്നിൽ പറന്നുനീങ്ങിയ ആ മിന്നാമിന്നികൾക്ക് പിന്നാലെ അവൻ വിശ്വാസത്തോടെ നടന്നു.",
+            "visual_prompt": "2D storybook cartoon illustration of a glowing trail of fireflies forming a bright path through a dark forest, a young man walking behind them with hope, cinematic 2D cartoon background",
+            "camera_motion": "zoom_out",
+            "overlay_effect": "fireflies",
+        },
+        {
+            "narration_ml": "ഒടുവിൽ കാടിന്റെ അതിര് കടന്ന് അവൻ തന്റെ ഗ്രാമത്തിലെ വെളിച്ചം കണ്ടു; ഇരുട്ടിലും പ്രതീക്ഷയുടെ വെളിച്ചം എപ്പോഴുമുണ്ടാകും.",
+            "visual_prompt": "2D storybook cartoon illustration of a traveler reaching the edge of a forest looking down at a warm glowing Kerala village with tiled roofs under a starry night sky, peaceful 2D animation style",
+            "camera_motion": "pan_left",
+            "overlay_effect": "birds",
+        },
+    ]
+
+
+print("1. Generating new story & dynamic scenes...")
 try:
-    script_text = generate_script(TOPIC)
+    scenes = generate_story_scenes(TOPIC)
 except Exception as e:
-    print("Gemini fallback triggered:", e)
-    script_text = (
-        "നമസ്കാരം കൂട്ടുകാരെ! പഴയകാലത്തെ ആ മഴയുള്ള വൈകുന്നേരങ്ങളും "
-        "മുത്തശ്ശിക്കഥകളും ഇന്നും നമ്മുടെ മനസ്സിൽ മായാതെ നിൽക്കുന്നു."
+    print("Using rich fallback story:", e)
+    scenes = get_fallback_scenes()
+
+
+def download_scene_image(prompt, index):
+    out_path = f"{WORK_DIR}/scene_{index}.jpg"
+    full_prompt = f"{prompt}, 2D cartoon illustration, expressive characters, rich detailed background, vertical 9:16, no text, no watermark"
+    encoded = urllib.parse.quote(full_prompt)
+    seed = random.randint(1000, 99999)
+    url = f"https://image.pollinations.ai/prompt/{encoded}?width=1080&height=1920&seed={seed}&nologo=true&model=flux"
+
+    try:
+        req = urllib.request.Request(url, headers={"User-Agent": "Mozilla/5.0"})
+        with urllib.request.urlopen(req, timeout=45) as resp:
+            data = resp.read()
+            if len(data) > 5000:
+                with open(out_path, "wb") as f:
+                    f.write(data)
+                img = Image.open(out_path).convert("RGB")
+                # Zoom margin-നു വേണ്ടി അല്പം വലുതാക്കി സൂക്ഷിക്കുന്നു
+                return img.resize((1240, 2200), Image.Resampling.LANCZOS)
+    except Exception as e:
+        print(f"Image fetch failed for scene {index}: {e}")
+
+    # Fallback gradient art if network times out
+    fallback = Image.new("RGB", (1240, 2200), (25, 35, 65))
+    draw = ImageDraw.Draw(fallback)
+    for y in range(2200):
+        c = int(25 + (y / 2200) * 60)
+        draw.line([(0, y), (1240, y)], fill=(c, c + 15, c + 45))
+    return fallback
+
+
+async def generate_scene_audio(text, index):
+    out_audio = f"{WORK_DIR}/voice_{index}.mp3"
+    communicate = edge_tts.Communicate(text, "ml-IN-MidhunNeural", rate="+4%")
+    await communicate.save(out_audio)
+    cmd = [
+        "ffprobe",
+        "-v",
+        "error",
+        "-show_entries",
+        "format=duration",
+        "-of",
+        "default=noprint_wrappers=1:nokey=1",
+        out_audio,
+    ]
+    dur = float(subprocess.check_output(cmd).decode().strip())
+    return out_audio, dur
+
+
+print("2. Generating scene visuals & Malayalam voiceovers...")
+scene_assets = []
+for idx, sc in enumerate(scenes):
+    print(f"   Preparing Scene {idx + 1}/{len(scenes)}...")
+    img = download_scene_image(sc["visual_prompt"], idx)
+    audio_path, dur = asyncio.run(generate_scene_audio(sc["narration_ml"], idx))
+    scene_assets.append(
+        {
+            "image": img,
+            "audio": audio_path,
+            "duration": dur + 0.35,
+            "narration": sc["narration_ml"],
+            "camera": sc.get("camera_motion", "zoom_in"),
+            "effect": sc.get("overlay_effect", "fireflies"),
+        }
     )
 
-print("Script:", script_text)
+# എല്ലാ സീനുകളുടെയും ഓഡിയോ ഒന്നിച്ച് ചേർക്കുന്നു
+concat_list = f"{WORK_DIR}/audio_list.txt"
+with open(concat_list, "w") as f:
+    for item in scene_assets:
+        f.write(f"file '{os.path.abspath(item['audio'])}'\n")
 
+FULL_VOICE = f"{WORK_DIR}/full_voice.mp3"
+subprocess.run(
+    ["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_list, "-c", "copy", FULL_VOICE],
+    check=True,
+)
 
-async def make_voice(text):
-    communicate = edge_tts.Communicate(text, "ml-IN-MidhunNeural")
-    await communicate.save(AUDIO_FILE)
+# ഒറിജിനാലിറ്റിക്ക് വേണ്ടി സോഫ്റ്റ് ആംബിയന്റ് ബാക്ക്ഗ്രൗണ്ട് മ്യൂസിക് ഉണ്ടാക്കി വോയിസുമായി മിക്സ് ചെയ്യുന്നു
+FINAL_AUDIO = f"{WORK_DIR}/final_mix.m4a"
+total_duration = sum(item["duration"] for item in scene_assets)
 
-
-print("2. Generating Malayalam Voiceover via Edge-TTS...")
-asyncio.run(make_voice(script_text))
-
-cmd_dur = [
-    "ffprobe",
-    "-v",
-    "error",
-    "-show_entries",
-    "format=duration",
-    "-of",
-    "default=noprint_wrappers=1:nokey=1",
-    AUDIO_FILE,
+bgm_cmd = [
+    "ffmpeg",
+    "-y",
+    "-i",
+    FULL_VOICE,
+    "-f",
+    "lavfi",
+    "-i",
+    f"sine=frequency=174:duration={total_duration + 1}",
+    "-f",
+    "lavfi",
+    "-i",
+    f"sine=frequency=261.6:duration={total_duration + 1}",
+    "-filter_complex",
+    "[1:a][2:a]amix=inputs=2,volume=0.04,afade=t=in:st=0:d=1.5[bgm];[0:a][bgm]amix=inputs=2:duration=first[out]",
+    "-map",
+    "[out]",
+    "-c:a",
+    "aac",
+    "-b:a",
+    "160k",
+    FINAL_AUDIO,
 ]
-audio_dur = float(subprocess.check_output(cmd_dur).decode().strip())
-DURATION = audio_dur + 0.5
-FPS = 30
-W, H = 1080, 1920
-TOTAL_FRAMES = int(DURATION * FPS)
+subprocess.run(bgm_cmd, check=True)
+
+# Particle / Moving Object generator (Fireflies, Rain, Snow, Birds)
+rng = np.random.default_rng(42)
+PARTICLES = [
+    {
+        "x": float(rng.uniform(0, W)),
+        "y": float(rng.uniform(0, H)),
+        "vx": float(rng.uniform(-40, 40)),
+        "vy": float(rng.uniform(-60, 60)),
+        "size": int(rng.integers(5, 14)),
+        "phase": float(rng.uniform(0, 6.28)),
+    }
+    for _ in range(45)
+]
+
+FONT_SUB = find_malayalam_font(42)
+FONT_TAG = find_malayalam_font(28)
 
 
-def make_frame(t):
-    # Sky background
-    img = Image.new("RGB", (W, H), (110, 190, 240))
-    draw = ImageDraw.Draw(img)
+def wrap_text(draw, text, font, max_width):
+    words = text.split()
+    lines = []
+    current = ""
+    for w in words:
+        test = f"{current} {w}".strip()
+        bbox = draw.textbbox((0, 0), test, font=font)
+        if bbox[2] - bbox[0] <= max_width:
+            current = test
+        else:
+            if current:
+                lines.append(current)
+            current = w
+    if current:
+        lines.append(current)
+    return lines
 
-    # Moving Clouds (Parallax)
-    c1_x = int((t * 60) % (W + 400)) - 200
-    draw.ellipse([c1_x, 220, c1_x + 320, 340], fill=(255, 255, 255))
-    draw.ellipse([c1_x + 90, 170, c1_x + 380, 320], fill=(255, 255, 255))
 
-    c2_x = int(((t * 35) + 500) % (W + 400)) - 200
-    draw.ellipse([c2_x, 380, c2_x + 260, 470], fill=(245, 250, 255))
+def render_scene_frame(asset, local_t, global_t):
+    dur = asset["duration"]
+    progress = min(max(local_t / dur, 0.0), 1.0)
+    base_img = asset["image"]  # 1240 x 2200
+    bw, bh = base_img.size
 
-    # Hills & Greenery
-    draw.ellipse([-300, 1200, 900, 1700], fill=(76, 175, 80))
-    draw.ellipse([300, 1180, 1500, 1700], fill=(67, 160, 71))
-    draw.rectangle([0, 1400, W, H], fill=(46, 125, 50))
+    # 1. Dynamic Camera Motion (Ken Burns Zoom & Pan)
+    cam = asset["camera"]
+    if cam == "zoom_in":
+        scale = 1.0 + 0.12 * progress
+        crop_w, crop_h = int(W / scale * 1.14), int(H / scale * 1.14)
+        left = (bw - crop_w) // 2
+        top = (bh - crop_h) // 2
+    elif cam == "zoom_out":
+        scale = 1.12 - 0.12 * progress
+        crop_w, crop_h = int(W / scale * 1.14), int(H / scale * 1.14)
+        left = (bw - crop_w) // 2
+        top = (bh - crop_h) // 2
+    elif cam == "pan_right":
+        crop_w, crop_h = 1100, 1955
+        left = int((bw - crop_w) * progress)
+        top = (bh - crop_h) // 2
+    else:  # pan_left
+        crop_w, crop_h = 1100, 1955
+        left = int((bw - crop_w) * (1.0 - progress))
+        top = (bh - crop_h) // 2
 
-    # Background Kerala House
-    draw.rectangle([120, 1150, 360, 1320], fill=(245, 235, 210), outline=(80, 60, 40), width=4)
-    draw.polygon([(90, 1150), (240, 1040), (390, 1150)], fill=(165, 65, 45), outline=(80, 40, 30))
-    draw.rectangle([215, 1220, 265, 1320], fill=(110, 70, 40))
+    frame = base_img.crop((left, top, left + crop_w, top + crop_h)).resize(
+        (W, H), Image.Resampling.BILINEAR
+    )
+    draw = ImageDraw.Draw(frame, "RGBA")
 
-    # Character Position & Subtle Breathing/Talking Motion
-    cx, cy = W // 2 + 40, 1080
-    bob = int(math.sin(t * 6) * 8)
+    # 2. Story-Matched Moving Objects / Overlay Effects
+    effect = asset["effect"]
+    for p in PARTICLES:
+        if effect == "fireflies" or effect == "sparkles":
+            px = (p["x"] + math.sin(global_t * 1.5 + p["phase"]) * 65 + global_t * 25) % W
+            py = (p["y"] + math.cos(global_t * 1.2 + p["phase"]) * 50 - global_t * 30) % H
+            glow = int(140 + 115 * math.sin(global_t * 5 + p["phase"]))
+            r = p["size"]
+            draw.ellipse([px - r * 2, py - r * 2, px + r * 2, py + r * 2], fill=(255, 220, 80, glow // 3))
+            draw.ellipse([px - r, py - r, px + r, py + r], fill=(255, 250, 160, glow))
 
-    # Shirt & Kasavu Mundu
+        elif effect == "rain":
+            rx = (p["x"] - global_t * 180) % W
+            ry = (p["y"] + global_t * 950) % H
+            draw.line([(rx, ry), (rx - 12, ry + 45)], fill=(200, 225, 255, 165), width=3)
+
+        elif effect == "snow":
+            sx = (p["x"] + math.sin(global_t * 2 + p["phase"]) * 40) % W
+            sy = (p["y"] + global_t * 180) % H
+            r = p["size"]
+            draw.ellipse([sx - r, sy - r, sx + r, sy + r], fill=(255, 255, 255, 200))
+
+        elif effect == "birds":
+            bx = (p["x"] + global_t * 140) % (W + 200) - 100
+            by = (p["y"] * 0.45) + math.sin(global_t * 4 + p["phase"]) * 18
+            wing = math.sin(global_t * 12 + p["phase"]) * 12
+            draw.line([(bx - 16, by - wing), (bx, by), (bx + 16, by - wing)], fill=(30, 30, 40, 210), width=4)
+
+    # 3. Top Story Progress Bar & Subtle Watermark
+    overall_prog = min(global_t / total_duration, 1.0)
+    draw.rectangle([0, 0, W, 12], fill=(0, 0, 0, 120))
+    draw.rectangle([0, 0, int(W * overall_prog), 12], fill=(255, 200, 50, 240))
+    draw.text((W - 230, 35), "Kuttettan Stories", font=FONT_TAG, fill=(255, 255, 255, 170))
+
+    # 4. Malayalam Dynamic Subtitles Box
+    lines = wrap_text(draw, asset["narration"], FONT_SUB, W - 140)
+    line_height = 58
+    box_h = len(lines) * line_height + 44
+    box_y = H - box_h - 150
+
     draw.rounded_rectangle(
-        [cx - 135, cy + bob, cx + 135, cy + 310 + bob],
-        radius=45,
-        fill=(255, 248, 225),
-        outline=(40, 40, 40),
-        width=6,
-    )
-    draw.rectangle(
-        [cx - 125, cy + 300 + bob, cx + 125, cy + 540 + bob],
-        fill=(255, 255, 255),
-        outline=(40, 40, 40),
-        width=6,
-    )
-    draw.line(
-        [cx - 125, cy + 500 + bob, cx + 125, cy + 500 + bob],
-        fill=(218, 165, 32),
-        width=12,
+        [50, box_y, W - 50, box_y + box_h],
+        radius=28,
+        fill=(10, 15, 25, 185),
+        outline=(255, 215, 90, 160),
+        width=3,
     )
 
-    # Animated Left Hand (Gesture)
-    hx = cx - 210 + int(math.sin(t * 7) * 35)
-    hy = cy + 60 + int(math.cos(t * 7) * 40) + bob
-    draw.line([cx - 125, cy + 60 + bob, hx, hy], fill=(255, 248, 225), width=42)
-    draw.ellipse([hx - 26, hy - 26, hx + 26, hy + 26], fill=(224, 172, 130), outline=(40, 40, 40), width=5)
+    for idx_l, line in enumerate(lines):
+        bbox = draw.textbbox((0, 0), line, font=FONT_SUB)
+        lw = bbox[2] - bbox[0]
+        tx = (W - lw) // 2
+        ty = box_y + 20 + idx_l * line_height
+        draw.text((tx + 2, ty + 2), line, font=FONT_SUB, fill=(0, 0, 0, 230))
+        draw.text((tx, ty), line, font=FONT_SUB, fill=(255, 255, 255, 255))
 
-    # Right Hand
-    draw.line([cx + 125, cy + 60 + bob, cx + 175, cy + 240 + bob], fill=(255, 248, 225), width=42)
-    draw.ellipse([cx + 150, cy + 225 + bob, cx + 200, cy + 275 + bob], fill=(224, 172, 130), outline=(40, 40, 40), width=5)
-
-    # Head & Hair
-    head_y = cy - 165 + bob
-    draw.ellipse([cx - 118, head_y - 128, cx + 118, head_y + 60], fill=(25, 25, 25))
-    draw.ellipse([cx - 105, head_y - 98, cx + 105, head_y + 112], fill=(224, 172, 130), outline=(40, 40, 40), width=6)
-
-    # Eye Blinking (every 3 seconds)
-    if (t % 3.0) > 2.85:
-        draw.line([cx - 60, head_y - 15, cx - 22, head_y - 15], fill=(25, 25, 25), width=7)
-        draw.line([cx + 22, head_y - 15, cx + 60, head_y - 15], fill=(25, 25, 25), width=7)
-    else:
-        draw.ellipse([cx - 60, head_y - 33, cx - 22, head_y + 3], fill=(255, 255, 255), outline=(25, 25, 25), width=4)
-        draw.ellipse([cx + 22, head_y - 33, cx + 60, head_y + 3], fill=(255, 255, 255), outline=(25, 25, 25), width=4)
-        draw.ellipse([cx - 48, head_y - 22, cx - 32, head_y - 6], fill=(15, 15, 15))
-        draw.ellipse([cx + 32, head_y - 22, cx + 48, head_y - 6], fill=(15, 15, 15))
-
-    # Moustache & Lip-Sync Mouth
-    draw.arc([cx - 52, head_y + 22, cx + 52, head_y + 60], start=180, end=360, fill=(25, 25, 25), width=10)
-    mouth_open = abs(math.sin(t * 18)) * 28 if t < audio_dur else 3
-    draw.ellipse(
-        [cx - 30, head_y + 48, cx + 30, head_y + 52 + mouth_open],
-        fill=(180, 40, 40),
-        outline=(25, 25, 25),
-        width=4,
-    )
-
-    return np.array(img)
+    return np.array(frame)
 
 
-print(f"3. Rendering {TOTAL_FRAMES} HD frames via FFmpeg pipe...")
+print(f"3. Rendering full HD animated story ({total_duration:.1f}s)...")
 ffmpeg_cmd = [
     "ffmpeg",
     "-y",
@@ -210,30 +387,36 @@ ffmpeg_cmd = [
     "-i",
     "-",
     "-i",
-    AUDIO_FILE,
+    FINAL_AUDIO,
     "-c:v",
     "libx264",
     "-pix_fmt",
     "yuv420p",
     "-preset",
-    "ultrafast",
+    "fast",
+    "-crf",
+    "21",
     "-c:a",
     "aac",
     "-b:a",
-    "128k",
-    "-t",
-    f"{DURATION:.2f}",
+    "160k",
+    "-shortest",
     FINAL_VIDEO,
 ]
 
 process = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
+global_frame = 0
 try:
-    for i in range(TOTAL_FRAMES):
-        t = i / FPS
-        frame = make_frame(t)
-        process.stdin.write(frame.tobytes())
+    for asset in scene_assets:
+        scene_frames = int(asset["duration"] * FPS)
+        for f_idx in range(scene_frames):
+            local_t = f_idx / FPS
+            global_t = global_frame / FPS
+            arr = render_scene_frame(asset, local_t, global_t)
+            process.stdin.write(arr.tobytes())
+            global_frame += 1
 except BrokenPipeError:
-    print("FFmpeg closed pipe early after finishing target duration.")
+    print("FFmpeg finished encoding stream.")
 finally:
     if process.stdin:
         try:
@@ -242,15 +425,17 @@ finally:
             pass
     process.wait()
 
-print("4. Video rendered successfully:", FINAL_VIDEO)
+print("4. Rendered successfully:", FINAL_VIDEO)
+
+full_caption_story = "\n".join([f"• {s['narration']}" for s in scene_assets])
 
 
 def send_telegram_video(video_path, caption):
     if not TELEGRAM_TOKEN or not CHAT_ID:
-        print("Telegram credentials missing; skipping Telegram upload.")
+        print("Telegram credentials missing.")
         return
 
-    print("5. Sending preview video to Telegram...")
+    print("5. Sending new animated story to Telegram...")
     curl_cmd = [
         "curl",
         "-s",
@@ -268,4 +453,4 @@ def send_telegram_video(video_path, caption):
     print("Telegram response:", res.stdout)
 
 
-send_telegram_video(FINAL_VIDEO, f"🎬 2D Cartoon Test Preview\n\n{script_text}")
+send_telegram_video(FINAL_VIDEO, f"✨ New Dynamic Cartoon Story\n\n{full_caption_story}")
