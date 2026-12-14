@@ -214,7 +214,7 @@ def compare_or_generate_seo(
             '"tags": ["tag1", "tag2", "tag3", "tag4", "tag5", "tag6", "tag7", "tag8"]}'
         )
 
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models = ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
 
     for key in keys:
         uploaded_file: Optional[Dict[str, str]] = None
