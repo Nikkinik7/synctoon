@@ -1,0 +1,47 @@
+name: Test 2D Cartoon Generator
+
+on:
+  workflow_dispatch:
+    inputs:
+      topic:
+        description: 'Story topic (Malayalam/English)'
+        required: false
+        default: 'Mazhayathu muthasshi paranja pazhayoru katha'
+
+jobs:
+  build-cartoon:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repo
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg & Dependencies
+        run: |
+          sudo apt-get update && sudo apt-get install -y ffmpeg
+          pip install --upgrade pip
+          pip install edge-tts pillow numpy google-genai
+
+      - name: Run Cartoon Test
+        env:
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          TEST_TOPIC: ${{ github.event.inputs.topic }}
+        run: python cartoon_test/test_animator.py
+
+      - name: Upload Video Artifact (Backup Download)
+        uses: actions/upload-artifact@v4
+        with:
+          name: cartoon-sample-video
+          path: cartoon_test/build/cartoon_sample.mp4
+          retention-days: 1
