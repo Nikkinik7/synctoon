@@ -9,7 +9,6 @@ from google import genai
 
 
 def get_gemini_api_key():
-    # Check GEMINI_API_KEYS (comma-separated list) first, then numbered keys 1..5
     keys_list = os.environ.get("GEMINI_API_KEYS", "").strip()
     if keys_list:
         first_key = keys_list.split(",")[0].strip()
@@ -48,7 +47,12 @@ def generate_script(topic):
     Return ONLY the Malayalam text, nothing else.
     """
 
-    models_to_try = ["gemini-2.5-flash", "gemini-2.0-flash"]
+    models_to_try = [
+        "gemini-3.5-flash-lite",
+        "gemini-3.8-flash",
+        "gemini-2.5-flash-lite",
+        "gemini-3-flash-preview",
+    ]
     last_err = None
     for model_name in models_to_try:
         try:
@@ -57,6 +61,7 @@ def generate_script(topic):
                 contents=prompt,
             )
             if response and response.text:
+                print(f"Script generated using {model_name}")
                 return response.text.strip()
         except Exception as e:
             last_err = e
@@ -97,9 +102,9 @@ cmd_dur = [
     AUDIO_FILE,
 ]
 audio_dur = float(subprocess.check_output(cmd_dur).decode().strip())
-DURATION = audio_dur + 0.8
+DURATION = audio_dur + 0.5
 FPS = 30
-W, H = 1080, 1920  # Full HD 9:16 Shorts/Reels
+W, H = 1080, 1920
 TOTAL_FRAMES = int(DURATION * FPS)
 
 
@@ -211,23 +216,32 @@ ffmpeg_cmd = [
     "-pix_fmt",
     "yuv420p",
     "-preset",
-    "fast",
+    "ultrafast",
     "-c:a",
     "aac",
     "-b:a",
     "128k",
-    "-shortest",
+    "-t",
+    f"{DURATION:.2f}",
     FINAL_VIDEO,
 ]
 
 process = subprocess.Popen(ffmpeg_cmd, stdin=subprocess.PIPE)
-for i in range(TOTAL_FRAMES):
-    t = i / FPS
-    frame = make_frame(t)
-    process.stdin.write(frame.tobytes())
+try:
+    for i in range(TOTAL_FRAMES):
+        t = i / FPS
+        frame = make_frame(t)
+        process.stdin.write(frame.tobytes())
+except BrokenPipeError:
+    print("FFmpeg closed pipe early after finishing target duration.")
+finally:
+    if process.stdin:
+        try:
+            process.stdin.close()
+        except Exception:
+            pass
+    process.wait()
 
-process.stdin.close()
-process.wait()
 print("4. Video rendered successfully:", FINAL_VIDEO)
 
 
