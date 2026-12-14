@@ -57,7 +57,6 @@ def save_history(history: List[str], new_items: List[Dict[str, str]]) -> None:
         title = item.get("title", "").strip()
         if title and title not in updated:
             updated.append(title)
-    # Keep last 150 topics so Gemini never repeats recent ideas
     updated = updated[-150:]
     with open(HISTORY_FILE, "w", encoding="utf-8") as f:
         json.dump(updated, f, ensure_ascii=False, indent=2)
@@ -165,11 +164,10 @@ def generate_12_suggestions(keys: List[str], ist_str: str, history: List[str]) -
         '[{"num": 1, "category": "Sentimental", "title": "..."}, ...]'
     )
 
-    # Shuffle keys so load is distributed evenly
     shuffled_keys = list(keys)
     random.shuffle(shuffled_keys)
 
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models = ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
         for key in shuffled_keys:
