@@ -27,7 +27,7 @@ def get_api_keys() -> List[str]:
 
 
 def call_gemini_text(keys: List[str], prompt: str) -> str:
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models = ["gemini-2.5-flash", "gemini-3.5-flash-lite"]
     last_err: Optional[Exception] = None
     for model in models:
         url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent"
