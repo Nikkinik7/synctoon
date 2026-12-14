@@ -28,11 +28,21 @@ def get_api_keys() -> List[str]:
     return keys
 
 
+def send_tg_notice(text: str) -> None:
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
+    if bot_token and chat_id:
+        try:
+            requests.post(
+                f"https://api.telegram.org/bot{bot_token}/sendMessage",
+                data={"chat_id": chat_id, "text": text[:4000]},
+                timeout=30,
+            )
+        except Exception:
+            pass
+
+
 def parse_structured_post_copy(raw_caption: str) -> Dict[str, Any]:
-    """
-    Extracts YouTube Shorts title, YouTube description, and Tags from the user's structured post copy,
-    ignoring Facebook Reel caption, Pinned comment, and file path headers.
-    """
     text = raw_caption.strip()
     if not text:
         return {}
@@ -314,7 +324,10 @@ def download_from_google_drive(url: str, out_mp4: str) -> None:
                 f.write(chunk)
 
     if os.path.getsize(out_mp4) < 5000:
-        raise RuntimeError("Google Drive link is not publicly accessible ('Anyone with the link').")
+        raise RuntimeError(
+            "Google Drive download returned an HTML page instead of MP4. "
+            "Make sure the Drive file sharing is set to 'Anyone with the link' (Viewer)."
+        )
 
 
 def download_video_if_needed(out_mp4: str) -> str:
@@ -378,7 +391,7 @@ def upload_to_youtube(video_path: str, seo: Dict[str, Any], thumb_path: str = ""
         token_uri="https://oauth2.googleapis.com/token",
         client_id=os.environ["YOUTUBE_CLIENT_ID"],
         client_secret=os.environ["YOUTUBE_CLIENT_SECRET"],
-        scopes=["https://www.googleapis.com/auth/youtube.upload", "https://www.googleapis.com/auth/youtube"],
+        scopes=["https://www.googleapis.com/auth/youtube.upload"],
     )
     youtube = build("youtube", "v3", credentials=creds)
 
@@ -421,30 +434,28 @@ def upload_to_youtube(video_path: str, seo: Dict[str, Any], thumb_path: str = ""
 
 
 def main() -> None:
-    keys = get_api_keys()
-    if not keys:
-        raise RuntimeError("No GEMINI_API_KEY configured.")
+    try:
+        keys = get_api_keys()
+        if not keys:
+            raise RuntimeError("No GEMINI_API_KEY configured.")
 
-    os.makedirs("output", exist_ok=True)
-    mp4_path = download_video_if_needed("output/video.mp4")
+        os.makedirs("output", exist_ok=True)
+        mp4_path = download_video_if_needed("output/video.mp4")
 
-    user_seo = os.environ.get("CAPTION", "").strip() or os.environ.get("INPUT_TEXT", "").strip()
-    thumb_path = os.environ.get("THUMBNAIL_PATH", "").strip()
+        user_seo = os.environ.get("CAPTION", "").strip() or os.environ.get("INPUT_TEXT", "").strip()
+        thumb_path = os.environ.get("THUMBNAIL_PATH", "").strip()
 
-    payload_raw = os.environ.get("EVENT_PAYLOAD", "")
-    if payload_raw and payload_raw != "null":
-        payload = json.loads(payload_raw)
-        if not user_seo:
-            user_seo = str(payload.get("caption") or payload.get("text") or "").strip()
-        if not thumb_path:
-            thumb_path = str(payload.get("thumbnail_path") or "").strip()
+        payload_raw = os.environ.get("EVENT_PAYLOAD", "")
+        if payload_raw and payload_raw != "null":
+            payload = json.loads(payload_raw)
+            if not user_seo:
+                user_seo = str(payload.get("caption") or payload.get("text") or "").strip()
+            if not thumb_path:
+                thumb_path = str(payload.get("thumbnail_path") or "").strip()
 
-    seo = compare_or_generate_seo(keys, user_seo, video_path=mp4_path)
-    yt_url = upload_to_youtube(mp4_path, seo, thumb_path=thumb_path)
+        seo = compare_or_generate_seo(keys, user_seo, video_path=mp4_path)
+        yt_url = upload_to_youtube(mp4_path, seo, thumb_path=thumb_path)
 
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-    if bot_token and chat_id:
         thumb_note = "\n🖼️ Custom Thumbnail: Set" if (thumb_path and os.path.isfile(thumb_path)) else ""
         reason_note = f"\nℹ️ SEO ({seo.get('decision', '')}): {seo.get('reason', '')}" if seo.get("reason") else ""
         msg = (
@@ -454,12 +465,14 @@ def main() -> None:
             f"{thumb_note}{reason_note}\n"
             f"Link: {yt_url}"
         )
-        requests.post(
-            f"https://api.telegram.org/bot{bot_token}/sendMessage",
-            data={"chat_id": chat_id, "text": msg[:4000]},
-            timeout=30,
-        )
-    print(f"Uploaded: {yt_url}")
+        send_tg_notice(msg)
+        print(f"Uploaded: {yt_url}")
+
+    except Exception as exc:
+        err_msg = f"❌ YouTube upload failed:\n{exc}"
+        print(err_msg)
+        send_tg_notice(err_msg)
+        raise
 
 
 if __name__ == "__main__":
