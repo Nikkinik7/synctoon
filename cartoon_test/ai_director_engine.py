@@ -9,6 +9,7 @@ import random
 import asyncio
 import subprocess
 import urllib.request
+import requests
 from PIL import Image, ImageDraw, ImageFont
 
 # ==========================================
@@ -36,8 +37,7 @@ def load_gemini_keys():
 API_KEYS = load_gemini_keys()
 
 def discover_available_models(api_key):
-    """ഈ API കീയിൽ 404 വരാതെ പ്രവർത്തിക്കുന്ന യഥാർത്ഥ മോഡലുകൾ കണ്ടെത്തുന്നു"""
-    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + api_key
     try:
         with urllib.request.urlopen(url, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -56,7 +56,6 @@ def discover_available_models(api_key):
         print(f"Model discovery warning: {e}")
         return [], []
 
-# കീയിൽ നിന്ന് ലഭിക്കുന്ന മോഡലുകൾ + സുരക്ഷിത ഫാൾബാക്ക് ലിസ്റ്റ്
 _discovered_text, _discovered_tts = discover_available_models(API_KEYS[0]) if API_KEYS else ([], [])
 TEXT_MODELS = list(dict.fromkeys(_discovered_text + [
     "gemini-3.5-flash-lite",
@@ -363,11 +362,11 @@ def draw_ui_overlays(img, text, sub_font, wm_font):
     return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
 
 # ==========================================
-# 7. TELEGRAM PREVIEW SENDER
+# 7. TELEGRAM PREVIEW SENDER (USING REQUESTS)
 # ==========================================
 def send_telegram_preview(video_path, caption_text):
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN")
-    chat_id = os.environ.get("TELEGRAM_CHAT_ID")
+    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not bot_token or not chat_id:
         print("TELEGRAM_BOT_TOKEN or TELEGRAM_CHAT_ID not found!")
         return
@@ -379,15 +378,19 @@ def send_telegram_preview(video_path, caption_text):
         ]
     })
 
-    cmd = [
-        "curl", "-s", "-X", "POST",
-        f"[https://api.telegram.org/bot](https://api.telegram.org/bot){bot_token}/sendVideo",
-        "-F", f"chat_id={chat_id}",
-        "-F", f"video=@{video_path}",
-        "-F", f"caption={caption_text[:1000]}",
-        "-F", f"reply_markup={reply_markup}"
-    ]
-    subprocess.run(cmd, check=True)
+    url = "[https://api.telegram.org/bot](https://api.telegram.org/bot)" + bot_token + "/sendVideo"
+    with open(video_path, "rb") as vf:
+        resp = requests.post(
+            url,
+            data={
+                "chat_id": chat_id,
+                "caption": caption_text[:1000],
+                "reply_markup": reply_markup
+            },
+            files={"video": vf},
+            timeout=120
+        )
+    print("Telegram API Status:", resp.status_code, resp.text)
 
 # ==========================================
 # 8. MAIN PIPELINE EXECUTION
