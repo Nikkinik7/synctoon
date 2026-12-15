@@ -95,11 +95,6 @@ def call_gemini_text(prompt, expect_json=False):
 # 2. MULTI-VOICE DIALOGUE & NARRATION SPLITTER
 # ==========================================
 def split_narration_and_dialogue(text, speaker_role):
-    """
-    "..." ഉള്ള ഡയലോഗുകളും പുറത്തുള്ള നറേഷനും കൃത്യമായി വേർതിരിക്കുന്നു.
-    ഡയലോഗ് = കഥാപാത്രത്തിന്റെ ശബ്ദം (വായ അനങ്ങും)
-    നറേഷൻ = സ്ഥിരം Narrator ശബ്ദം (വായ അനങ്ങില്ല)
-    """
     parts = re.split(r'("[^"]+")', text)
     segments = []
     for p in parts:
@@ -197,7 +192,6 @@ Return ONLY valid JSON with root key "scenes".
 # 4. ARCHITECTURAL ENVIRONMENT & CACHED CONTINUITY
 # ==========================================
 def draw_see_through_window(draw, wx, wy, ww, wh, frame_idx, weather="cloudy"):
-    """ജനൽ ഒരിക്കലും കട്ട തവിട്ടുനിറം ആകില്ല; ഉള്ളിലൂടെ പുറത്തെ ആകാശവും മരങ്ങളും മഴയും കാണും"""
     sky = (110, 145, 175) if weather in ["rainy", "cloudy"] else (135, 206, 245)
     draw.rectangle([wx, wy, wx + ww, wy + wh], fill=sky, outline=(85, 50, 28), width=10)
     draw.ellipse([wx + 10, wy + wh - 80, wx + ww - 10, wy + wh + 20], fill=(38, 115, 48))
@@ -216,7 +210,6 @@ def draw_see_through_window(draw, wx, wy, ww, wh, frame_idx, weather="cloudy"):
         draw.line([bx, wy, bx, wy + wh], fill=(60, 38, 22), width=3)
 
 def draw_rich_fallback_environment(draw, location_id, weather, frame_idx):
-    """AI കോഡ് ഫെയിൽ ആയാലും ഒരിക്കലും Blank Grey വരില്ല; സമ്പൂർണ്ണ മുറിയോ പുറംകാഴ്ചയോ വരയ്ക്കും"""
     loc = location_id.lower()
     if any(k in loc for k in ["room", "kitchen", "house", "home", "hall", "bedroom"]):
         draw.rectangle([0, 0, WIDTH, 780], fill=(242, 232, 210))
@@ -330,7 +323,6 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
     hair_color = (225, 225, 230) if "grand" in role else (24, 24, 28)
     is_female = role in ["woman", "grandmother", "girl"]
 
-    # 1. കാലുകൾ
     if "sit" in action:
         draw.rounded_rectangle([cx - 25 * scale, cy + 120 * scale, cx + 35 * scale, cy + 145 * scale], radius=8, fill=skin, outline=outline, width=2)
         draw.rounded_rectangle([cx + 15 * scale, cy + 125 * scale, cx + 35 * scale, cy + 205 * scale], radius=8, fill=skin, outline=outline, width=2)
@@ -339,7 +331,6 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
         draw.rounded_rectangle([cx - 24 * scale + swing, cy + 150 * scale, cx - 8 * scale + swing, cy + 230 * scale], radius=7, fill=skin_shadow, outline=outline, width=2)
         draw.rounded_rectangle([cx + 8 * scale - swing, cy + 150 * scale, cx + 24 * scale - swing, cy + 230 * scale], radius=7, fill=skin, outline=outline, width=2)
 
-    # 2. വസ്ത്രം (സ്ത്രീകൾക്ക് സാരിയും മുന്താണിയും / പുരുഷന്മാർക്ക് ഷർട്ടും മുണ്ടും)
     if is_female:
         saree_dark = tuple(max(0, c - 35) for c in dress_col)
         draw.polygon([
@@ -361,17 +352,14 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
         draw.rectangle([cx - 39 * scale, cy + 166 * scale, cx + 39 * scale, cy + 173 * scale], fill=(215, 165, 55))
         draw.rounded_rectangle([cx - 45 * scale, cy - 25 * scale, cx + 45 * scale, cy + 82 * scale], radius=20, fill=dress_col, outline=outline, width=2)
 
-    # 3. കഴുത്തും തലയും
     draw.rectangle([cx - 13 * scale, cy - 45 * scale, cx + 13 * scale, cy - 20 * scale], fill=skin_shadow)
     draw.rounded_rectangle([cx - 42 * scale, cy - 135 * scale, cx + 42 * scale, cy - 42 * scale], radius=int(35 * scale), fill=skin, outline=outline, width=2)
 
-    # 4. മുടി & പൊട്ട്
     draw.pieslice([cx - 45 * scale, cy - 150 * scale, cx + 45 * scale, cy - 92 * scale], start=180, end=360, fill=hair_color)
     if is_female:
         draw.ellipse([cx - 26 * scale, cy - 160 * scale, cx + 26 * scale, cy - 128 * scale], fill=hair_color)
         draw.ellipse([cx - 4 * scale, cy - 110 * scale, cx + 4 * scale, cy - 102 * scale], fill=(205, 30, 30))
 
-    # 5. കണ്ണുകൾ
     eye_y = cy - 92 * scale
     look_off = 5 * scale if "look" in action else 0
     if frame_idx % 48 != 0:
@@ -386,7 +374,6 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
     if role == "man":
         draw.arc([cx - 17 * scale, cy - 70 * scale, cx + 17 * scale, cy - 58 * scale], start=195, end=345, fill=hair_color, width=3)
 
-    # 6. Smart Lip-Sync: ഡയലോഗ് സെഗ്‌മെന്റിൽ മാത്രം വായ അനങ്ങും
     mouth_y = cy - 56 * scale
     if is_speaking and (frame_idx % 4 < 2):
         draw.ellipse([cx - 10 * scale, mouth_y - 4 * scale, cx + 10 * scale, mouth_y + 8 * scale], fill=(155, 42, 42), outline=outline, width=1)
@@ -396,7 +383,6 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
         else:
             draw.line([cx - 11 * scale, mouth_y + 2 * scale, cx + 11 * scale, mouth_y + 2 * scale], fill=(120, 40, 40), width=3)
 
-    # 7. കൈകളും കയ്യിൽ പിടിച്ചിരിക്കുന്ന വസ്തുവും
     arm_col = tuple(max(0, c - 35) for c in dress_col) if is_female else dress_col
     arm_s = math.sin(frame_idx * speed) * 14 * scale if is_move else 0
     draw.line([cx - 42 * scale, cy - 10 * scale, cx - 56 * scale, cy + 52 * scale + arm_s], fill=arm_col, width=max(8, int(16 * scale)))
@@ -410,7 +396,7 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
         draw.line([cx + 42 * scale, cy - 10 * scale, cx + 56 * scale, cy + 52 * scale - arm_s], fill=arm_col, width=max(8, int(16 * scale)))
 
 # ==========================================
-# 6. UI OVERLAYS & TELEGRAM SENDER
+# 6. UI OVERLAYS & TELEGRAM SENDER (CARTOON_BOT_TOKEN)
 # ==========================================
 def get_malayalam_font(size):
     for p in [
@@ -462,9 +448,10 @@ def draw_ui_overlays(img, text, sub_font, wm_font):
     return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
 
 def send_telegram_preview(video_path, caption_text):
-    bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+    bot_token = os.environ.get("CARTOON_BOT_TOKEN", "").strip()
     chat_id = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
     if not bot_token or not chat_id:
+        print("CARTOON_BOT_TOKEN or TELEGRAM_CHAT_ID missing!")
         return
     reply_markup = json.dumps({
         "inline_keyboard": [
