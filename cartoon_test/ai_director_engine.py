@@ -16,20 +16,17 @@ from PIL import Image, ImageDraw, ImageFont
 # ==========================================
 def load_gemini_keys():
     keys = []
-    # 1. GEMINI_API_KEYS (comma/newline separated list ഉണ്ടെങ്കിൽ)
     multi = os.environ.get("GEMINI_API_KEYS", "")
     if multi.strip():
         for k in re.split(r"[,\s\n]+", multi.strip()):
             if k.strip() and k.strip() not in keys:
                 keys.append(k.strip())
 
-    # 2. GEMINI_API_KEY_1 മുതൽ GEMINI_API_KEY_5 വരെ
     for i in range(1, 6):
         k = os.environ.get(f"GEMINI_API_KEY_{i}", "").strip()
         if k and k not in keys:
             keys.append(k)
 
-    # 3. Single fallback
     single = os.environ.get("GEMINI_API_KEY", "").strip()
     if single and single not in keys:
         keys.append(single)
@@ -38,8 +35,17 @@ def load_gemini_keys():
 
 API_KEYS = load_gemini_keys()
 
-TEXT_MODEL = "gemini-2.5-flash"
-TTS_MODEL = "gemini-2.5-flash-preview-tts"
+# 404 ഒഴിവാക്കാൻ നിലവിലുള്ള Gemini 3.x മോഡലുകൾ ക്രമത്തിൽ പരീക്ഷിക്കുന്നു
+TEXT_MODELS = [
+    "gemini-3.8-flash",
+    "gemini-3.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.1-flash-lite"
+]
+TTS_MODELS = [
+    "gemini-2.5-flash-preview-tts",
+    "gemini-3.5-flash"
+]
 TTS_VOICE = "Puck"
 
 WIDTH, HEIGHT = 720, 1280
@@ -63,19 +69,25 @@ def call_gemini_text(prompt, expect_json=False):
     data = json.dumps(payload).encode("utf-8")
     last_err = None
 
-    for idx, key in enumerate(API_KEYS, 1):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{TEXT_MODEL}:generateContent?key={key}"
-        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=60) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-                return res["candidates"][0]["content"]["parts"][0]["text"]
-        except Exception as e:
-            last_err = e
-            print(f"GEMINI_API_KEY_{idx} failed, rotating to next key... ({e})")
-            time.sleep(1)
+    for model_name in TEXT_MODELS:
+        for idx, key in enumerate(API_KEYS, 1):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=60) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                    print(f"Success with {model_name} (Key {idx})")
+                    return res["candidates"][0]["content"]["parts"][0]["text"]
+            except Exception as e:
+                last_err = e
+                err_str = str(e)
+                print(f"{model_name} | Key {idx} failed: {err_str}")
+                # 404 ആണെങ്കിൽ ഈ മോഡൽ പേര് ഈ കീകൾക്ക് ഇല്ലെന്ന് ഉറപ്പാണ്, ഉടൻ അടുത്ത മോഡലിലേക്ക് മാറാം
+                if "404" in err_str:
+                    break
+                time.sleep(1)
 
-    raise RuntimeError(f"All {len(API_KEYS)} API keys failed: {last_err}")
+    raise RuntimeError(f"All models and {len(API_KEYS)} API keys failed: {last_err}")
 
 # ==========================================
 # 2. GEMINI TTS + FALLBACK AUDIO (EXACT TIME SYNC)
@@ -95,23 +107,27 @@ def generate_gemini_tts(text, out_wav):
     }
     data = json.dumps(payload).encode("utf-8")
 
-    for idx, key in enumerate(API_KEYS, 1):
-        url = f"https://generativelanguage.googleapis.com/v1beta/models/{TTS_MODEL}:generateContent?key={key}"
-        req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
-        try:
-            with urllib.request.urlopen(req, timeout=45) as resp:
-                res = json.loads(resp.read().decode("utf-8"))
-                part = res["candidates"][0]["content"]["parts"][0]
-                if "inlineData" in part:
-                    raw_pcm = base64.b64decode(part["inlineData"]["data"])
-                    with wave.open(out_wav, "wb") as wf:
-                        wf.setnchannels(1)
-                        wf.setsampwidth(2)
-                        wf.setframerate(24000)
-                        wf.writeframes(raw_pcm)
-                    return True
-        except Exception as e:
-            print(f"Gemini TTS GEMINI_API_KEY_{idx} failed: {e}")
+    for tts_model in TTS_MODELS:
+        for idx, key in enumerate(API_KEYS, 1):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={key}"
+            req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
+            try:
+                with urllib.request.urlopen(req, timeout=45) as resp:
+                    res = json.loads(resp.read().decode("utf-8"))
+                    part = res["candidates"][0]["content"]["parts"][0]
+                    if "inlineData" in part:
+                        raw_pcm = base64.b64decode(part["inlineData"]["data"])
+                        with wave.open(out_wav, "wb") as wf:
+                            wf.setnchannels(1)
+                            wf.setsampwidth(2)
+                            wf.setframerate(24000)
+                            wf.writeframes(raw_pcm)
+                        return True
+            except Exception as e:
+                err_str = str(e)
+                print(f"Gemini TTS ({tts_model}) Key {idx} failed: {err_str}")
+                if "404" in err_str:
+                    break
     return False
 
 async def generate_fallback_tts(text, out_mp3):
