@@ -1,0 +1,45 @@
+name: Cartoon Test - AI Director Preview
+
+on:
+  workflow_dispatch:
+    inputs:
+      custom_story:
+        description: 'കഥ ഇവിടെ ടൈപ്പ് ചെയ്യാം (ശൂന്യമായിട്ടാൽ ഡിഫോൾട്ട് കഥ എടുക്കും)'
+        required: false
+        default: ''
+
+jobs:
+  build-cartoon-preview:
+    runs-on: ubuntu-latest
+
+    steps:
+      - name: Checkout Repository
+        uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.11'
+
+      - name: Install FFmpeg and Malayalam Fonts
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ffmpeg fonts-noto-core
+
+      - name: Install Python Libraries
+        run: |
+          pip install --upgrade pip
+          pip install pillow edge-tts
+
+      - name: Run AI Director Engine
+        env:
+          GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python cartoon_test/ai_director_engine.py
