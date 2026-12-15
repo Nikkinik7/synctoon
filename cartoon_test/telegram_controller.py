@@ -136,7 +136,7 @@ async def process_single_update(upd, state):
         ideas = state.get("ideas", [])
         if idx < len(ideas):
             chosen = ideas[idx]
-            send_tg_message(f"⏳ {chosen['title']} എന്നതിന്റെ പൂർണ്ണ സ്ക്രിപ്റ്റും വീഡിയോയും തയ്യാറാക്കുന്നു...")
+            send_tg_message(f"⏳ '{chosen['title']}' എന്നതിന്റെ പൂർണ്ണ സ്ക്രിപ്റ്റും വീഡിയോയും തയ്യാറാക്കുന്നു (1-2 മിനിറ്റ്)...")
             full_script = expand_idea_to_script(chosen)
             state["current_story"] = full_script
             state["current_title"] = f"{chosen['title']} | @Kuttettan #Shorts"
@@ -171,26 +171,33 @@ async def main_poll():
         print("CARTOON_BOT_TOKEN or TELEGRAM_CHAT_ID missing!")
         return
 
-    state = load_state()
-    raw_update = os.environ.get("TELEGRAM_UPDATE_JSON", "").strip()
+    # നിലവിലുള്ള Webhook URL സേവ് ചെയ്തു വെച്ച ശേഷം താൽക്കാലികമായി നീക്കം ചെയ്യുന്നു
+    wh_info = requests.get(f"{TG_BASE}/getWebhookInfo", timeout=15).json()
+    saved_wh = wh_info.get("result", {}).get("url", "")
+    if saved_wh:
+        requests.get(f"{TG_BASE}/deleteWebhook", timeout=15)
 
-    if raw_update:
-        print("Processing direct update from Apps Script Webhook...")
-        upd = json.loads(raw_update)
-        await process_single_update(upd, state)
-        return
+    try:
+        state = load_state()
+        offset = state.get("last_update_id", 0) + 1
+        resp = requests.get(f"{TG_BASE}/getUpdates", params={"offset": offset, "timeout": 10}, timeout=20).json()
+        updates = resp.get("result", [])
+        print(f"Fetched {len(updates)} updates from Telegram.")
 
-    wh = requests.get(f"{TG_BASE}/getWebhookInfo", timeout=15).json()
-    if wh.get("result", {}).get("url"):
-        print("Webhook is active! Waiting for Telegram messages via Apps Script.")
-        return
+        if not updates:
+            return
 
-    offset = state.get("last_update_id", 0) + 1
-    resp = requests.get(f"{TG_BASE}/getUpdates", params={"offset": offset, "timeout": 10}, timeout=20).json()
-    for upd in resp.get("result", []):
-        state["last_update_id"] = upd["update_id"]
+        # ഏറ്റവും പുതിയ മെസ്സേജ് മാത്രം പ്രോസസ്സ് ചെയ്യുന്നു (പഴയ ഡ്യൂപ്ലിക്കേറ്റുകൾ സ്കിപ്പ് ചെയ്യുന്നു)
+        for upd in updates:
+            state["last_update_id"] = upd["update_id"]
         save_state(state)
-        await process_single_update(upd, state)
+
+        latest_upd = updates[-1]
+        await process_single_update(latest_upd, state)
+    finally:
+        # പണി കഴിഞ്ഞാലുടൻ Webhook തിരികെ ആക്ടീവ് ആക്കുന്നു
+        if saved_wh:
+            requests.get(f"{TG_BASE}/setWebhook", params={"url": saved_wh, "drop_pending_updates": "true"}, timeout=15)
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "poll"
