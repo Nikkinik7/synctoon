@@ -41,7 +41,7 @@ def call_gemini_text(prompt, expect_json=False):
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY found in environment!")
 
-    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
+    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
     errors = []
 
     for attempt in range(2):
@@ -50,7 +50,10 @@ def call_gemini_text(prompt, expect_json=False):
                 url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {"temperature": 0.7}
+                    "generationConfig": {
+                        "temperature": 0.65,
+                        "maxOutputTokens": 16384
+                    }
                 }
                 if expect_json:
                     payload["generationConfig"]["responseMimeType"] = "application/json"
@@ -58,19 +61,24 @@ def call_gemini_text(prompt, expect_json=False):
                     r = requests.post(url, json=payload, timeout=180)
                     if r.status_code == 200:
                         data = r.json()
-                        return data["candidates"][0]["content"]["parts"][0]["text"]
+                        cand = data["candidates"][0]
+                        finish_reason = cand.get("finishReason", "")
+                        text = cand["content"]["parts"][0]["text"]
+                        if finish_reason == "MAX_TOKENS":
+                            print(f"Warning: {model} hit MAX_TOKENS, trying next...")
+                            continue
+                        return text
                     err_msg = f"{model} [Key#{idx}] ({r.status_code}): {r.text[:180]}"
                     print("Gemini attempt failed:", err_msg)
                     errors.append(err_msg)
                     if r.status_code in (429, 503):
-                        time.sleep(6)
+                        time.sleep(5)
                 except Exception as e:
                     err_msg = f"{model} [Key#{idx}] EXC: {e}"
                     print("Gemini exception:", err_msg)
                     errors.append(err_msg)
         if attempt == 0:
-            print("Retrying Gemini models after 10s cooldown...")
-            time.sleep(10)
+            time.sleep(8)
 
     raise RuntimeError("All Gemini API calls failed:\n" + "\n".join(errors[-4:]))
 
@@ -138,13 +146,11 @@ def patch_toon_js_safety(project_dir):
         with open(p, "r", encoding="utf-8") as f:
             code = f.read()
 
-        # Patch faceFront to fallback to FACE.neutral or first entry in FACE if expression name is invalid
         patched = re.sub(
             r"(function\s+faceFront\s*\([^)]*\)\s*\{)",
             r"\1\n  if (typeof FACE !== 'undefined' && !FACE[expr]) { expr = FACE.neutral ? 'neutral' : Object.keys(FACE)[0]; }",
             code
         )
-        # Also patch romanFront if opts or outfitKey is invalid
         patched = re.sub(
             r"(function\s+romanFront\s*\([^)]*\)\s*\{)",
             r"\1\n  opts = opts || {};\n  if (typeof OUTFITS !== 'undefined' && !OUTFITS[outfitKey]) { outfitKey = Object.keys(OUTFITS)[0]; }",
@@ -238,21 +244,29 @@ export function dofAt(f) {
     return js_code
 
 
-def generate_story_js(story_text, phrases_json_str):
+def is_valid_js_file(file_path):
+    res = subprocess.run(["node", "--check", file_path], capture_output=True, text=True)
+    if res.returncode != 0:
+        print(f"JS syntax check failed for {file_path}: {res.stderr}")
+        return False
+    return True
+
+
+def generate_valid_story_js(story_text, phrases_json_str, total_frames):
     example_story_path = os.path.join(KIT_DIR, "example", "soldier", "story.js")
     with open(example_story_path, "r", encoding="utf-8") as f:
         example_story_js = f.read()
 
     prompt = f"""
 You are an expert 3D/2D Toon Animation Director using a Three.js + Canvas card engine (`story.js`).
-Write a complete, clean replacement `story.js` that visually illustrates the Malayalam story below, following the exact ES module imports, exports, and helper signatures of the reference `story.js`.
+Write a complete, concise, syntactically valid replacement `story.js` (under 280 lines) that visually illustrates the Malayalam story below, following the exact ES module imports, exports, and helper signatures of the reference `story.js`.
 
 ### RULES:
 1. Keep exact ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) from the reference `story.js`.
-2. Build clear, colorful 3D props from primitives/textures representing the exact objects in the Malayalam story, placed behind or beside the characters (`z <= -1.2`) so the front view (`z > 0`) stays unobstructed.
-3. Match shot timing to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
-4. Keep characters grounded on the surface (`y` aligned to ground/deck) and ONLY use valid outfit keys, poses, and expressions seen in the reference `story.js` (e.g., `'neutral'`, `'happy'`, `'sad'`, `'angry'`, `'surprised'`, `'stubborn'`, `'squint'`).
-5. Return ONLY valid JavaScript code for `story.js`.
+2. Build clear, colorful 3D props from primitives/textures representing the key objects in the Malayalam story, placed behind or beside the characters (`z <= -1.2`) so the front view (`z > 0`) stays open.
+3. Match shot timing to `phrases.json` below (last shot must reach frame {total_frames}).
+4. Keep characters grounded on the surface (`y` aligned to ground/deck) and ONLY use valid outfit keys, poses, and expressions seen in the reference `story.js` (`'neutral'`, `'happy'`, `'sad'`, `'angry'`, `'surprised'`).
+5. Keep code compact and complete—ensure all braces and parentheses are properly closed. Return ONLY valid JavaScript code for `story.js`.
 
 ### MALAYALAM STORY SCRIPT:
 {story_text}
@@ -263,10 +277,51 @@ Write a complete, clean replacement `story.js` that visually illustrates the Mal
 ### REFERENCE `example/soldier/story.js`:
 {example_story_js}
 """
-    raw = call_gemini_text(prompt, expect_json=False)
-    code = extract_js_code(raw)
-    code = inject_safe_math_helpers(code)
-    return inject_auto_camera_guard(code)
+    temp_js = os.path.join(WORK_DIR, "candidate_story.js")
+    for attempt in range(3):
+        raw = call_gemini_text(prompt, expect_json=False)
+        code = extract_js_code(raw)
+        code = inject_safe_math_helpers(code)
+        code = inject_auto_camera_guard(code)
+        with open(temp_js, "w", encoding="utf-8") as f:
+            f.write(code)
+        if is_valid_js_file(temp_js):
+            print(f"Generated valid story.js on attempt {attempt + 1} ({len(code.splitlines())} lines).")
+            return code
+        print(f"Attempt {attempt + 1} produced incomplete/invalid JS, regenerating...")
+
+    print("Falling back to reference story.js with auto-camera guard.")
+    return inject_auto_camera_guard(example_story_js)
+
+
+def get_total_frames(phrases_json_str, voice_mp3_path):
+    try:
+        data = json.loads(phrases_json_str)
+        if isinstance(data, dict):
+            if data.get("total_frames"):
+                return int(data["total_frames"])
+            phrases = data.get("phrases") or []
+            if phrases and isinstance(phrases[-1], dict):
+                end_f = phrases[-1].get("end_frame") or phrases[-1].get("f1")
+                if end_f:
+                    return int(end_f) + 1
+        elif isinstance(data, list) and data:
+            last = data[-1]
+            end_f = last.get("end_frame") or last.get("f1")
+            if end_f:
+                return int(end_f) + 1
+    except Exception:
+        pass
+
+    # Fallback: measure exact audio duration with ffprobe
+    try:
+        out = subprocess.check_output(
+            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", voice_mp3_path],
+            text=True
+        ).strip()
+        return max(60, int(round(float(out) * 30)))
+    except Exception:
+        return 450
 
 
 async def build_video_from_story(story_text, custom_audio_path=None):
@@ -309,9 +364,12 @@ async def build_video_from_story(story_text, custom_audio_path=None):
     with open(phrases_path, "r", encoding="utf-8") as f:
         phrases_json_str = f.read()
 
-    # 4. Generate custom story.js with automatic camera guard
+    total_frames = get_total_frames(phrases_json_str, voice_mp3_path)
+    last_frame = max(30, total_frames - 1)
+
+    # 4. Generate & verify syntactically valid story.js
     send_tg_message("🎨 3D/2D Toon സീനുകളും ഒബ്ജക്റ്റുകളും ഓട്ടോ-ക്യാമറ ഫ്രെയിമിംഗും തയ്യാറാക്കുന്നു...")
-    story_js_code = generate_story_js(story_text, phrases_json_str)
+    story_js_code = generate_valid_story_js(story_text, phrases_json_str, total_frames)
 
     for target in [os.path.join(PROJECT_DIR, "story.js"), os.path.join(PROJECT_DIR, "web", "story.js")]:
         if os.path.exists(os.path.dirname(target)):
@@ -325,10 +383,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
         run_cmd("python3 mix.py voice.mp3 music.wav sfx.wav", cwd=PROJECT_DIR)
 
     # 6. Render frames via Playwright + Chromium SwiftShader
-    phrases_data = json.loads(phrases_json_str)
-    total_frames = int(phrases_data.get("total_frames") or phrases_data.get("frames") or 450)
-    last_frame = max(30, total_frames - 1)
-
     send_tg_message(f"🎬 {total_frames} ഫ്രെയിമുകൾ 3D Toon എഞ്ചിനിൽ റെൻഡർ ചെയ്യുന്നു (ഏകദേശം 2-3 മിനിറ്റ്)...")
     run_cmd(f'node render.mjs frames "0-{last_frame}"', cwd=PROJECT_DIR)
 
