@@ -92,7 +92,8 @@ def send_video_for_approval(video_path, caption_text):
     keyboard = {
         "inline_keyboard": [
             [{"text": "✅ Approve & Upload to YouTube", "callback_data": "approve_yt"}],
-            [{"text": "✏️ Modify Story / Visuals", "callback_data": "modify_req"}]
+            [{"text": "✏️ Modify Story / Visuals", "callback_data": "modify_req"}],
+            [{"text": "🎭 Change Animation Style", "callback_data": "set_style:stick-figure"}]
         ]
     }
     with open(video_path, "rb") as vf:
@@ -129,7 +130,6 @@ def get_audio_duration(audio_path):
 
 
 async def generate_sentence_audios(story_text, work_dir):
-    """Split story into sentences and generate individual TTS audio clips so visuals sync 100% with speech."""
     raw_sentences = [s.strip() for s in re.split(r'(?<=[.!?।])\s+', story_text.strip()) if s.strip()]
     if not raw_sentences:
         raw_sentences = [story_text.strip()]
@@ -167,38 +167,82 @@ def extract_html_code(raw_text):
     return raw_text.strip()
 
 
-def generate_2d_animation_html(story_text, scenes_timing, total_duration):
-    # Read Kurzgesagt & Stick-figure skill guidelines from extracted repo if available
-    skill_notes = ""
-    for rel in ["skills/kurzgesagt/SKILL.md", "skills/stick-figure/SKILL.md"]:
-        p = os.path.join(SKILLS_DIR, rel)
-        if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
-                skill_notes += f"\n--- {rel} ---\n" + f.read()[:2500]
+def load_skill_reference(style):
+    """Load exact SKILL.md and template/character code for the chosen style."""
+    skill_folder = os.path.join(SKILLS_DIR, "skills", style)
+    if not os.path.exists(skill_folder):
+        skill_folder = os.path.join(SKILLS_DIR, "skills", "kurzgesagt")
 
+    ref_text = ""
+    skill_md = os.path.join(skill_folder, "SKILL.md")
+    if os.path.exists(skill_md):
+        with open(skill_md, "r", encoding="utf-8") as f:
+            ref_text += f"### {style} SKILL.md:\n" + f.read()[:4500] + "\n\n"
+
+    # For stick-figure, include chars.js and env.js snippets so stickman characters look authentic
+    if style == "stick-figure":
+        for sub in ["engine/template/web/chars.js", "engine/template/web/env.js"]:
+            p = os.path.join(skill_folder, sub)
+            if os.path.exists(p):
+                with open(p, "r", encoding="utf-8") as f:
+                    ref_text += f"### {sub} (Reference drawing functions):\n" + f.read()[:3500] + "\n\n"
+    else:
+        tmpl = os.path.join(skill_folder, "template.html")
+        if os.path.exists(tmpl):
+            with open(tmpl, "r", encoding="utf-8") as f:
+                ref_text += f"### {style} template.html (Visual styling & helpers):\n" + f.read()[:4500] + "\n\n"
+
+    return ref_text
+
+
+def generate_2d_animation_html(story_text, scenes_timing, total_duration, style="kurzgesagt"):
+    skill_ref = load_skill_reference(style)
     timing_json = json.dumps(scenes_timing, ensure_ascii=False, indent=2)
 
+    style_directives = {
+        "stick-figure": (
+            "Use expressive **Stick-Figure (Stickman)** characters inspired by the `stick-figure` skill: "
+            "clean round white/cream heads with expressive eyes, eyebrows, and animated mouths, crisp black limb strokes with articulated elbows/knees, "
+            "and colorful environment props (desk, water glass, trees, houses, rain, sun) on a textured warm paper or pastel sky background."
+        ),
+        "kurzgesagt": (
+            "Use the **Kurzgesagt** flat vector illustration style: deep rich cosmic/twilight or vibrant sky gradients, "
+            "bold geometric shapes, soft glow highlights, layered parallax hills/buildings, and cute rounded vector characters & props."
+        ),
+        "breakdown": (
+            "Use the **Breakdown Explainer** visual style: clean structured visual cards, spotlighted props, arrows/diagrams (visual icons only, no Malayalam text), "
+            "and clear step-by-step scene transitions illustrating each sentence."
+        ),
+        "dan-koe": (
+            "Use the **Dan Koe** high-contrast minimalist editorial style: deep charcoal/black `#0a0a0a` background, crisp white `#f8fafc` hand-drawn style strokes, "
+            "and single-accent gold/amber `#f59e0b` highlights on key story objects."
+        )
+    }
+    chosen_directive = style_directives.get(style, style_directives["kurzgesagt"])
+
     prompt = f"""
-You are a master 2D Vector & HTML5 Canvas Animator (Kurzgesagt / clean flat 2D illustration style).
-Create a complete, self-contained single-file `index.html` (1080x1920 vertical 9:16 resolution) that animates the Malayalam story below using HTML5 `<canvas>` (2D context) with smooth 30fps deterministic frame rendering!
+You are a master 2D Vector & HTML5 Canvas Animator.
+Create a complete, self-contained single-file `index.html` (1080x1920 vertical 9:16 resolution) that animates the Malayalam story below using HTML5 `<canvas>` (2D context) at 30fps!
+
+### SELECTED VISUAL STYLE ({style.upper()}):
+{chosen_directive}
 
 ### CRITICAL TECHNICAL CONTRACT (MUST FOLLOW):
-1. Canvas size MUST be `width="1080" height="1920"`, styled with `margin:0; padding:0; overflow:hidden; background:#0f172a;`.
-2. Expose an exact global function `window.renderFrame(frameIndex)` (where `fps = 30`, so time `t = frameIndex / 30`). When `window.renderFrame(f)` is called, it synchronously draws the exact state for time `t` onto the 2D canvas. Set `window.ready = true;` once loaded.
+1. Canvas size MUST be `width="1080" height="1920"`, styled with `margin:0; padding:0; overflow:hidden;`.
+2. Expose a global function `window.renderFrame(frameIndex)` (where `fps = 30`, `t = frameIndex / 30`). When `window.renderFrame(f)` is called, it synchronously draws the exact state for time `t` onto the 2D canvas. Set `window.ready = true;` once loaded.
 3. Match the exact scene timings from `SCENES_TIMING` below (`total_duration = {total_duration}s`, `total_frames = {int(total_duration * 30)}`).
-4. **RICH 2D VISUAL STORYTELLING (NO STICK-BOXES, NO EMPTY SCREENS):**
-   - Draw rich, layered 2D scenes: sky/wall gradients, indoor/outdoor environments, tables, chairs, trees, clouds, and **every specific prop mentioned in the Malayalam story** (e.g., water glass with water level, clock/board, books, mango tree with yellow mangoes, rain drops, house, etc.) clearly positioned in the frame!
-   - Draw expressive 2D cartoon characters with rounded heads, styled hair, expressive eyes (blinking periodically), eyebrows, mouth animating smoothly when speaking, torso with clothing colors, articulated arms/hands holding or pointing at props, and legs/feet firmly planted on the floor/ground (`y` around `1480`–`1580`).
-   - Add smooth 2D camera ease (subtle zoom/pan per scene), floating dust/sparkles/rain particles, and clean visual transitions between scenes.
-   - Do NOT draw raw Malayalam text overlays on canvas (no broken font boxes); rely purely on rich 2D visual acting, props, and expressions!
-5. Ensure zero syntax errors, zero external CDN dependencies (100% offline self-contained JS inside `<script>`), and no `requestAnimationFrame` loops needed (driven directly by `window.renderFrame(f)`).
-6. Return ONLY the complete `index.html` code.
+4. **CLEAR VISUAL STORYTELLING:**
+   - Draw every specific object mentioned in the Malayalam story (e.g., water glass, table, psychologist/teacher, mango tree, rain, house, clock) clearly in the center/foreground (`x` between `200` and `880`, `y` between `650` and `1550`) so nothing is cut off or hidden!
+   - Animate characters naturally (blinking eyes, mouth moving while speaking, arm gestures pointing/holding objects, subtle breathing/walking bounce).
+   - Add smooth 2D camera zoom/pan per scene and ambient particles (dust, rain, leaves, sparkles).
+   - Do NOT draw raw Malayalam text overlays on the canvas (avoid broken font boxes); tell the story visually through characters, actions, and props.
+5. 100% offline self-contained JS inside `<script>` (no external CDN links). Return ONLY the complete `index.html` code.
 
 ### STORY & EXACT SCENE TIMINGS:
 {timing_json}
 
-### STYLE INSPIRATION FROM CLAUDE ANIMATION SKILLS:
-{skill_notes}
+### SKILL REFERENCE FILES:
+{skill_ref}
 """
     raw = call_gemini_text(prompt, expect_json=False)
     html = extract_html_code(raw)
@@ -255,13 +299,12 @@ console.log(`Rendered ${totalFrames} 2D frames successfully.`);
         f.write(render_mjs.strip())
 
 
-async def build_video_from_story(story_text, custom_audio_path=None):
+async def build_video_from_story(story_text, custom_audio_path=None, style="kurzgesagt"):
     if os.path.exists(PROJECT_DIR):
         shutil.rmtree(PROJECT_DIR)
     os.makedirs(PROJECT_DIR, exist_ok=True)
 
-    # 1. Generate sentence-aligned Malayalam voiceover
-    send_tg_message("🎙️ മലയാളം വോയിസ്ഓവറും സീൻ ടൈമിംഗും തയ്യാറാക്കുന്നു...")
+    send_tg_message(f"🎙️ മലയാളം വോയിസ്ഓവറും സീൻ ടൈമിംഗും തയ്യാറാക്കുന്നു (Style: {style})...")
     if custom_audio_path and os.path.exists(custom_audio_path):
         voice_full = os.path.join(PROJECT_DIR, "voice_full.mp3")
         shutil.copy(custom_audio_path, voice_full)
@@ -272,21 +315,17 @@ async def build_video_from_story(story_text, custom_audio_path=None):
 
     total_frames = max(60, int(round(total_dur * 30)))
 
-    # 2. Generate 2D HTML5 Canvas Animation
-    send_tg_message("🎨 2D ആനിമേഷൻ സീനുകളും കഥാപാത്രങ്ങളും പ്രോപ്സുകളും വരയ്ക്കുന്നു...")
-    html_code = generate_2d_animation_html(story_text, scenes_timing, total_dur)
+    send_tg_message(f"🎨 '{style}' 2D ആനിമേഷൻ സീനുകളും ക്യാരക്ടറുകളും വരയ്ക്കുന്നു...")
+    html_code = generate_2d_animation_html(story_text, scenes_timing, total_dur, style=style)
     with open(os.path.join(PROJECT_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_code)
 
-    # 3. Render 1080x1920 2D frames using Playwright
     build_render_script(PROJECT_DIR)
     send_tg_message(f"🎬 {total_frames} 2D ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു (ഏകദേശം 1-2 മിനിറ്റ്)...")
     run_cmd(f"node render_2d.mjs {total_frames}", cwd=PROJECT_DIR)
 
-    # 4. Mix subtle SFX/ambient bed if kit SFX exists, then stitch final MP4
     sfx_pop = os.path.join(SKILLS_DIR, "kit", "public", "sfx", "pop.wav")
     if not os.path.exists(sfx_pop):
-        # Search for pop.wav inside extracted skills folder
         for r, _, files in os.walk(SKILLS_DIR):
             if "pop.wav" in files:
                 sfx_pop = os.path.join(r, "pop.wav")
@@ -294,7 +333,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
 
     final_audio = voice_full
     if os.path.exists(sfx_pop) and len(scenes_timing) > 1:
-        # Place gentle transition pop at each scene change at low volume (25%)
         mixed_audio = os.path.join(PROJECT_DIR, "final_audio.m4a")
         delays = "|".join([str(int(s["start"] * 1000)) for s in scenes_timing[1:]])
         if delays:
@@ -315,6 +353,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
 
     send_video_for_approval(
         OUTPUT_VIDEO,
-        "🎬 2D ആനിമേഷൻ പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ താഴെ 'Approve' അമർത്തുക, അല്ലെങ്കിൽ മാറ്റങ്ങൾ വരുത്താൻ 'Modify' തിരഞ്ഞെടുക്കുക."
+        f"🎬 2D ആനിമേഷൻ പ്രിവ്യൂ ({style}) തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
     )
     return OUTPUT_VIDEO
