@@ -40,7 +40,7 @@ def call_gemini_text(prompt, expect_json=False):
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY found in environment!")
 
-    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
     last_err = ""
     for model in models:
         for key in keys:
@@ -235,7 +235,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
             break
 
     if not rendered_mp4 or not os.path.exists(rendered_mp4):
-        # Fallback direct ffmpeg stitch if finish.sh output path differed
         rendered_mp4 = OUTPUT_VIDEO
         audio_input = os.path.join(PROJECT_DIR, "mixed.wav") if os.path.exists(os.path.join(PROJECT_DIR, "mixed.wav")) else voice_mp3_path
         run_cmd(
