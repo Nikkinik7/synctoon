@@ -13,8 +13,8 @@ BOT_TOKEN = os.environ.get("CARTOON_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 TG_BASE = "".join(["ht", "tps://", "api.telegram.org/bot", BOT_TOKEN])
 
-KIT_DIR = "cartoon_test/cartoon-short-kit"
-PROJECT_DIR = "cartoon_test/active_short"
+SKILLS_DIR = "cartoon_test/claude-animation-skills-main"
+PROJECT_DIR = "cartoon_test/active_2d_short"
 OUTPUT_VIDEO = "cartoon_test/preview_output.mp4"
 WORK_DIR = "cartoon_test/work"
 
@@ -62,12 +62,9 @@ def call_gemini_text(prompt, expect_json=False):
                     if r.status_code == 200:
                         data = r.json()
                         cand = data["candidates"][0]
-                        finish_reason = cand.get("finishReason", "")
-                        text = cand["content"]["parts"][0]["text"]
-                        if finish_reason == "MAX_TOKENS":
-                            print(f"Warning: {model} hit MAX_TOKENS, trying next...")
+                        if cand.get("finishReason") == "MAX_TOKENS":
                             continue
-                        return text
+                        return cand["content"]["parts"][0]["text"]
                     err_msg = f"{model} [Key#{idx}] ({r.status_code}): {r.text[:180]}"
                     print("Gemini attempt failed:", err_msg)
                     errors.append(err_msg)
@@ -106,17 +103,10 @@ def send_video_for_approval(video_path, caption_text):
                 "caption": caption_text[:1000],
                 "reply_markup": json.dumps(keyboard)
             },
-            files={"video": ("cartoon_preview.mp4", vf, "video/mp4")},
+            files={"video": ("cartoon_2d_preview.mp4", vf, "video/mp4")},
             timeout=180
         )
     print("Telegram sendVideo status:", r.status_code, r.text[:200])
-
-
-async def generate_malayalam_voiceover(story_text, out_mp3):
-    clean_text = re.sub(r'["“”]', '', story_text).strip()
-    communicate = edge_tts.Communicate(clean_text, "ml-IN-MidhunNeural", rate="+0%")
-    await communicate.save(out_mp3)
-    return out_mp3
 
 
 def run_cmd(cmd, cwd=None):
@@ -130,331 +120,201 @@ def run_cmd(cmd, cwd=None):
     return res.stdout
 
 
-def extract_js_code(raw_text):
-    m = re.search(r"```(?:javascript|js)?\s*\n(.*?)```", raw_text, re.DOTALL)
+def get_audio_duration(audio_path):
+    out = subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio_path],
+        text=True
+    ).strip()
+    return max(3.0, float(out))
+
+
+async def generate_sentence_audios(story_text, work_dir):
+    """Split story into sentences and generate individual TTS audio clips so visuals sync 100% with speech."""
+    raw_sentences = [s.strip() for s in re.split(r'(?<=[.!?।])\s+', story_text.strip()) if s.strip()]
+    if not raw_sentences:
+        raw_sentences = [story_text.strip()]
+
+    scenes_timing = []
+    concat_list_path = os.path.join(work_dir, "concat.txt")
+    current_t = 0.0
+
+    with open(concat_list_path, "w", encoding="utf-8") as cf:
+        for i, sent in enumerate(raw_sentences):
+            clean_sent = re.sub(r'["“”]', '', sent).strip()
+            clip_path = os.path.join(work_dir, f"part_{i:02d}.mp3")
+            comm = edge_tts.Communicate(clean_sent, "ml-IN-MidhunNeural", rate="+0%")
+            await comm.save(clip_path)
+            dur = get_audio_duration(clip_path)
+            scenes_timing.append({
+                "index": i,
+                "text": sent,
+                "start": round(current_t, 3),
+                "end": round(current_t + dur, 3),
+                "duration": round(dur, 3)
+            })
+            cf.write(f"file '{os.path.abspath(clip_path)}'\n")
+            current_t += dur
+
+    full_audio = os.path.join(work_dir, "voice_full.mp3")
+    run_cmd(f'ffmpeg -y -f concat -safe 0 -i "{concat_list_path}" -c copy "{full_audio}"')
+    return full_audio, scenes_timing, round(current_t, 3)
+
+
+def extract_html_code(raw_text):
+    m = re.search(r"```(?:html)?\s*\n(.*?)```", raw_text, re.DOTALL)
     if m:
         return m.group(1).strip()
     return raw_text.strip()
 
 
-def patch_toon_js_safety(project_dir):
-    """Wrap FACE and OUTFITS in a Proxy inside toon.js so unknown keys never return undefined."""
-    for rel in ["toon.js", "web/toon.js"]:
-        p = os.path.join(project_dir, rel)
-        if not os.path.exists(p):
-            continue
-        with open(p, "r", encoding="utf-8") as f:
-            code = f.read()
+def generate_2d_animation_html(story_text, scenes_timing, total_duration):
+    # Read Kurzgesagt & Stick-figure skill guidelines from extracted repo if available
+    skill_notes = ""
+    for rel in ["skills/kurzgesagt/SKILL.md", "skills/stick-figure/SKILL.md"]:
+        p = os.path.join(SKILLS_DIR, rel)
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                skill_notes += f"\n--- {rel} ---\n" + f.read()[:2500]
 
-        # Replace 'const FACE =' or 'export const FACE =' with a Proxy-wrapped version
-        patched = re.sub(
-            r"\b(export\s+)?(const|let|var)\s+FACE\s*=\s*\{",
-            r"\1\2 FACE = new Proxy({",
-            code,
-            count=1
-        )
-        if patched != code:
-            # Find matching closing brace of FACE object and attach Proxy handler
-            idx = patched.find("FACE = new Proxy({")
-            brace_start = patched.find("{", idx)
-            depth = 0
-            end_pos = -1
-            for i in range(brace_start, len(patched)):
-                if patched[i] == "{":
-                    depth += 1
-                elif patched[i] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end_pos = i
-                        break
-            if end_pos != -1:
-                handler = ", { get(t, k) { if (typeof k === 'symbol') return t[k]; return (k in t && t[k]) ? t[k] : (t.neutral || Object.values(t)[0]); } })"
-                patched = patched[:end_pos + 1] + handler + patched[end_pos + 1:]
-
-        # Also wrap OUTFITS in a Proxy if present
-        patched2 = re.sub(
-            r"\b(export\s+)?(const|let|var)\s+OUTFITS\s*=\s*\{",
-            r"\1\2 OUTFITS = new Proxy({",
-            patched,
-            count=1
-        )
-        if patched2 != patched:
-            idx = patched2.find("OUTFITS = new Proxy({")
-            brace_start = patched2.find("{", idx)
-            depth = 0
-            end_pos = -1
-            for i in range(brace_start, len(patched2)):
-                if patched2[i] == "{":
-                    depth += 1
-                elif patched2[i] == "}":
-                    depth -= 1
-                    if depth == 0:
-                        end_pos = i
-                        break
-            if end_pos != -1:
-                handler = ", { get(t, k) { if (typeof k === 'symbol') return t[k]; return (k in t && t[k]) ? t[k] : Object.values(t)[0]; } })"
-                patched2 = patched2[:end_pos + 1] + handler + patched2[end_pos + 1:]
-
-        if patched2 != code:
-            with open(p, "w", encoding="utf-8") as f:
-                f.write(patched2)
-            print(f"Successfully wrapped FACE & OUTFITS with safe Proxy in {p}")
-
-
-def inject_safe_math_helpers(js_code):
-    """Ensure common math/easing helpers exist without causing redeclaration errors."""
-    lines = js_code.splitlines()
-    last_import_idx = -1
-    imported_names = set()
-
-    for i, line in enumerate(lines):
-        stripped = line.strip()
-        if stripped.startswith("import "):
-            last_import_idx = i
-            m = re.search(r"\{([^}]+)\}", stripped)
-            if m:
-                for item in m.group(1).split(","):
-                    name = item.strip().split(" as ")[-1].strip()
-                    if name:
-                        imported_names.add(name)
-
-    helpers = []
-    if "clamp" not in imported_names and not re.search(r"\b(function|const|let|var)\s+clamp\b", js_code):
-        helpers.append("var clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));")
-    if "lerp" not in imported_names and not re.search(r"\b(function|const|let|var)\s+lerp\b", js_code):
-        helpers.append("var lerp = (a, b, t) => a + (b - a) * t;")
-    if "smooth" not in imported_names and not re.search(r"\b(function|const|let|var)\s+smooth\b", js_code):
-        helpers.append("var smooth = (t) => { const x = Math.max(0, Math.min(1, t)); return x * x * (3 - 2 * x); };")
-    if "smoother" not in imported_names and not re.search(r"\b(function|const|let|var)\s+smoother\b", js_code):
-        helpers.append("var smoother = (t) => { const x = Math.max(0, Math.min(1, t)); return x * x * x * (x * (x * 6 - 15) + 10); };")
-
-    if not helpers:
-        return js_code
-
-    inject_block = "\n// Auto-injected safe math helpers\n" + "\n".join(helpers) + "\n"
-    if last_import_idx >= 0:
-        lines.insert(last_import_idx + 1, inject_block)
-        return "\n".join(lines)
-    return inject_block + "\n" + js_code
-
-
-def inject_auto_camera_guard(js_code):
-    """Automatically wraps camAt and dofAt so camera never clips inside props or over-zooms in 9:16."""
-    if "export function camAt" in js_code:
-        js_code = js_code.replace("export function camAt", "function _rawCamAt")
-        guard = """
-export function camAt(f) {
-  const c = _rawCamAt(f);
-  if (!c) return c;
-  if (typeof c.d === 'number') {
-    c.d = Math.max(5.8, Math.min(10.5, c.d));
-  }
-  if (typeof c.az === 'number') {
-    c.az = Math.max(-0.42, Math.min(0.42, c.az));
-  }
-  if (typeof c.el === 'number') {
-    c.el = Math.max(0.08, Math.min(0.32, c.el));
-  }
-  if (Array.isArray(c.target) && c.target.length === 3) {
-    c.target = [
-      Math.max(-2.0, Math.min(2.0, c.target[0])),
-      Math.max(0.85, Math.min(1.55, c.target[1])),
-      Math.max(-1.5, Math.min(1.5, c.target[2]))
-    ];
-  }
-  return c;
-}
-"""
-        js_code += "\n" + guard
-
-    if "export function dofAt" in js_code:
-        js_code = js_code.replace("export function dofAt", "function _rawDofAt")
-        dof_guard = """
-export function dofAt(f) {
-  const d = _rawDofAt(f);
-  if (d && typeof d.cInf === 'number') {
-    d.cInf = Math.min(3.5, d.cInf);
-  }
-  return d;
-}
-"""
-        js_code += "\n" + dof_guard
-
-    return js_code
-
-
-def is_valid_js_file(file_path):
-    res = subprocess.run(["node", "--check", file_path], capture_output=True, text=True)
-    if res.returncode != 0:
-        print(f"JS syntax check failed for {file_path}: {res.stderr}")
-        return False
-    return True
-
-
-def generate_valid_story_js(story_text, phrases_json_str, total_frames):
-    example_story_path = os.path.join(KIT_DIR, "example", "soldier", "story.js")
-    with open(example_story_path, "r", encoding="utf-8") as f:
-        example_story_js = f.read()
+    timing_json = json.dumps(scenes_timing, ensure_ascii=False, indent=2)
 
     prompt = f"""
-You are an expert 3D/2D Toon Animation Director using a Three.js + Canvas card engine (`story.js`).
-Write a complete, concise, syntactically valid replacement `story.js` (under 280 lines) that visually illustrates the Malayalam story below, following the exact ES module imports, exports, and helper signatures of the reference `story.js`.
+You are a master 2D Vector & HTML5 Canvas Animator (Kurzgesagt / clean flat 2D illustration style).
+Create a complete, self-contained single-file `index.html` (1080x1920 vertical 9:16 resolution) that animates the Malayalam story below using HTML5 `<canvas>` (2D context) with smooth 30fps deterministic frame rendering!
 
-### RULES:
-1. Keep exact ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) from the reference `story.js`.
-2. Build clear, colorful 3D props from primitives/textures representing the key objects in the Malayalam story, placed behind or beside the characters (`z <= -1.2`) so the front view (`z > 0`) stays open.
-3. Match shot timing to `phrases.json` below (last shot must reach frame {total_frames}).
-4. Keep characters grounded on the surface (`y` aligned to ground/deck) and ONLY use valid outfit keys, poses, and expressions seen in the reference `story.js` (`'neutral'`, `'happy'`, `'sad'`, `'angry'`, `'surprised'`).
-5. Keep code compact and complete—ensure all braces and parentheses are properly closed. Return ONLY valid JavaScript code for `story.js`.
+### CRITICAL TECHNICAL CONTRACT (MUST FOLLOW):
+1. Canvas size MUST be `width="1080" height="1920"`, styled with `margin:0; padding:0; overflow:hidden; background:#0f172a;`.
+2. Expose an exact global function `window.renderFrame(frameIndex)` (where `fps = 30`, so time `t = frameIndex / 30`). When `window.renderFrame(f)` is called, it synchronously draws the exact state for time `t` onto the 2D canvas. Set `window.ready = true;` once loaded.
+3. Match the exact scene timings from `SCENES_TIMING` below (`total_duration = {total_duration}s`, `total_frames = {int(total_duration * 30)}`).
+4. **RICH 2D VISUAL STORYTELLING (NO STICK-BOXES, NO EMPTY SCREENS):**
+   - Draw rich, layered 2D scenes: sky/wall gradients, indoor/outdoor environments, tables, chairs, trees, clouds, and **every specific prop mentioned in the Malayalam story** (e.g., water glass with water level, clock/board, books, mango tree with yellow mangoes, rain drops, house, etc.) clearly positioned in the frame!
+   - Draw expressive 2D cartoon characters with rounded heads, styled hair, expressive eyes (blinking periodically), eyebrows, mouth animating smoothly when speaking, torso with clothing colors, articulated arms/hands holding or pointing at props, and legs/feet firmly planted on the floor/ground (`y` around `1480`–`1580`).
+   - Add smooth 2D camera ease (subtle zoom/pan per scene), floating dust/sparkles/rain particles, and clean visual transitions between scenes.
+   - Do NOT draw raw Malayalam text overlays on canvas (no broken font boxes); rely purely on rich 2D visual acting, props, and expressions!
+5. Ensure zero syntax errors, zero external CDN dependencies (100% offline self-contained JS inside `<script>`), and no `requestAnimationFrame` loops needed (driven directly by `window.renderFrame(f)`).
+6. Return ONLY the complete `index.html` code.
 
-### MALAYALAM STORY SCRIPT:
-{story_text}
+### STORY & EXACT SCENE TIMINGS:
+{timing_json}
 
-### TIMING DATA (`phrases.json`):
-{phrases_json_str}
-
-### REFERENCE `example/soldier/story.js`:
-{example_story_js}
+### STYLE INSPIRATION FROM CLAUDE ANIMATION SKILLS:
+{skill_notes}
 """
-    temp_js = os.path.join(WORK_DIR, "candidate_story.js")
-    for attempt in range(3):
-        raw = call_gemini_text(prompt, expect_json=False)
-        code = extract_js_code(raw)
-        code = inject_safe_math_helpers(code)
-        code = inject_auto_camera_guard(code)
-        with open(temp_js, "w", encoding="utf-8") as f:
-            f.write(code)
-        if is_valid_js_file(temp_js):
-            print(f"Generated valid story.js on attempt {attempt + 1} ({len(code.splitlines())} lines).")
-            return code
-        print(f"Attempt {attempt + 1} produced incomplete/invalid JS, regenerating...")
-
-    print("Falling back to reference story.js with auto-camera guard.")
-    return inject_auto_camera_guard(example_story_js)
+    raw = call_gemini_text(prompt, expect_json=False)
+    html = extract_html_code(raw)
+    if "window.renderFrame" not in html:
+        raise RuntimeError("Generated HTML missing window.renderFrame(f) hook!")
+    return html
 
 
-def get_total_frames(phrases_json_str, voice_mp3_path):
-    try:
-        data = json.loads(phrases_json_str)
-        if isinstance(data, dict):
-            if data.get("total_frames"):
-                return int(data["total_frames"])
-            phrases = data.get("phrases") or []
-            if phrases and isinstance(phrases[-1], dict):
-                end_f = phrases[-1].get("end_frame") or phrases[-1].get("f1")
-                if end_f:
-                    return int(end_f) + 1
-        elif isinstance(data, list) and data:
-            last = data[-1]
-            end_f = last.get("end_frame") or last.get("f1")
-            if end_f:
-                return int(end_f) + 1
-    except Exception:
-        pass
+def build_render_script(project_dir):
+    render_mjs = """
+import { chromium } from 'playwright';
+import http from 'http';
+import fs from 'fs';
+import path from 'path';
 
-    try:
-        out = subprocess.check_output(
-            ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", voice_mp3_path],
-            text=True
-        ).strip()
-        return max(60, int(round(float(out) * 30)))
-    except Exception:
-        return 450
+const totalFrames = parseInt(process.argv[2] || '300', 10);
+const framesDir = path.resolve('frames');
+fs.mkdirSync(framesDir, { recursive: true });
+
+const server = http.createServer((req, res) => {
+  const filePath = path.resolve('index.html');
+  res.writeHead(200, { 'Content-Type': 'text/html; charset=utf-8' });
+  fs.createReadStream(filePath).pipe(res);
+});
+
+await new Promise((resolve) => server.listen(0, '127.0.0.1', resolve));
+const port = server.address().port;
+
+const browser = await chromium.launch({
+  headless: true,
+  args: ['--no-sandbox', '--disable-dev-shm-usage']
+});
+const page = await browser.newPage({ viewport: { width: 1080, height: 1920 } });
+
+page.on('pageerror', (err) => {
+  console.error('PAGE_ERROR:', err.message);
+  process.exit(1);
+});
+
+await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle' });
+await page.waitForFunction(() => window.ready === true, { timeout: 15000 });
+
+for (let f = 0; f < totalFrames; f++) {
+  await page.evaluate((idx) => window.renderFrame(idx), f);
+  const outPath = path.join(framesDir, `f${String(f).padStart(4, '0')}.jpg`);
+  await page.screenshot({ path: outPath, type: 'jpeg', quality: 92 });
+}
+
+await browser.close();
+server.close();
+console.log(`Rendered ${totalFrames} 2D frames successfully.`);
+"""
+    with open(os.path.join(project_dir, "render_2d.mjs"), "w", encoding="utf-8") as f:
+        f.write(render_mjs.strip())
 
 
 async def build_video_from_story(story_text, custom_audio_path=None):
-    if not os.path.exists(KIT_DIR):
-        raise RuntimeError(f"Kit directory not found at {KIT_DIR}. Run Unzip workflow first!")
-
     if os.path.exists(PROJECT_DIR):
         shutil.rmtree(PROJECT_DIR)
+    os.makedirs(PROJECT_DIR, exist_ok=True)
 
-    # 1. Setup project using kit's setup.sh
-    setup_script = os.path.abspath(os.path.join(KIT_DIR, "tools", "setup.sh"))
-    abs_project = os.path.abspath(PROJECT_DIR)
-    run_cmd(f"bash '{setup_script}' '{abs_project}'")
-
-    # Patch toon.js with Proxy-based fallback on unknown expressions/outfits
-    patch_toon_js_safety(PROJECT_DIR)
-
-    # Copy example audio.py as baseline synth/SFX generator
-    example_audio = os.path.join(KIT_DIR, "example", "soldier", "audio.py")
-    if os.path.exists(example_audio):
-        shutil.copy(example_audio, os.path.join(PROJECT_DIR, "audio.py"))
-
-    # 2. Prepare Malayalam script & Voiceover
-    script_txt_path = os.path.join(PROJECT_DIR, "script.txt")
-    with open(script_txt_path, "w", encoding="utf-8") as f:
-        f.write(story_text.strip())
-
-    voice_mp3_path = os.path.join(PROJECT_DIR, "voice.mp3")
+    # 1. Generate sentence-aligned Malayalam voiceover
+    send_tg_message("🎙️ മലയാളം വോയിസ്ഓവറും സീൻ ടൈമിംഗും തയ്യാറാക്കുന്നു...")
     if custom_audio_path and os.path.exists(custom_audio_path):
-        shutil.copy(custom_audio_path, voice_mp3_path)
+        voice_full = os.path.join(PROJECT_DIR, "voice_full.mp3")
+        shutil.copy(custom_audio_path, voice_full)
+        total_dur = get_audio_duration(voice_full)
+        scenes_timing = [{"index": 0, "text": story_text, "start": 0.0, "end": total_dur, "duration": total_dur}]
     else:
-        await generate_malayalam_voiceover(story_text, voice_mp3_path)
+        voice_full, scenes_timing, total_dur = await generate_sentence_audios(story_text, PROJECT_DIR)
 
-    # 3. Align timing with timing.py
-    work_sub = os.path.join(PROJECT_DIR, "work")
-    os.makedirs(work_sub, exist_ok=True)
-    run_cmd("python3 timing.py voice.mp3 script.txt --out work", cwd=PROJECT_DIR)
+    total_frames = max(60, int(round(total_dur * 30)))
 
-    phrases_path = os.path.join(work_sub, "phrases.json")
-    with open(phrases_path, "r", encoding="utf-8") as f:
-        phrases_json_str = f.read()
+    # 2. Generate 2D HTML5 Canvas Animation
+    send_tg_message("🎨 2D ആനിമേഷൻ സീനുകളും കഥാപാത്രങ്ങളും പ്രോപ്സുകളും വരയ്ക്കുന്നു...")
+    html_code = generate_2d_animation_html(story_text, scenes_timing, total_dur)
+    with open(os.path.join(PROJECT_DIR, "index.html"), "w", encoding="utf-8") as f:
+        f.write(html_code)
 
-    total_frames = get_total_frames(phrases_json_str, voice_mp3_path)
-    last_frame = max(30, total_frames - 1)
+    # 3. Render 1080x1920 2D frames using Playwright
+    build_render_script(PROJECT_DIR)
+    send_tg_message(f"🎬 {total_frames} 2D ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു (ഏകദേശം 1-2 മിനിറ്റ്)...")
+    run_cmd(f"node render_2d.mjs {total_frames}", cwd=PROJECT_DIR)
 
-    # 4. Generate & verify syntactically valid story.js
-    send_tg_message("🎨 3D/2D Toon സീനുകളും ഒബ്ജക്റ്റുകളും ഓട്ടോ-ക്യാമറ ഫ്രെയിമിംഗും തയ്യാറാക്കുന്നു...")
-    story_js_code = generate_valid_story_js(story_text, phrases_json_str, total_frames)
-
-    for target in [os.path.join(PROJECT_DIR, "story.js"), os.path.join(PROJECT_DIR, "web", "story.js")]:
-        if os.path.exists(os.path.dirname(target)):
-            with open(target, "w", encoding="utf-8") as f:
-                f.write(story_js_code)
-
-    # Verify patched toon.js is also valid syntax
-    for toon_p in [os.path.join(PROJECT_DIR, "toon.js"), os.path.join(PROJECT_DIR, "web", "toon.js")]:
-        if os.path.exists(toon_p) and not is_valid_js_file(toon_p):
-            raise RuntimeError(f"Syntax error in {toon_p} after patching!")
-
-    # 5. Generate music + SFX stems and mix at 50% (-6 dB)
-    if os.path.exists(os.path.join(PROJECT_DIR, "audio.py")):
-        run_cmd("python3 audio.py", cwd=PROJECT_DIR)
-    if os.path.exists(os.path.join(PROJECT_DIR, "mix.py")) and os.path.exists(os.path.join(PROJECT_DIR, "music.wav")):
-        run_cmd("python3 mix.py voice.mp3 music.wav sfx.wav", cwd=PROJECT_DIR)
-
-    # 6. Render frames via Playwright + Chromium SwiftShader
-    send_tg_message(f"🎬 {total_frames} ഫ്രെയിമുകൾ 3D Toon എഞ്ചിനിൽ റെൻഡർ ചെയ്യുന്നു (ഏകദേശം 2-3 മിനിറ്റ്)...")
-    run_cmd(f'node render.mjs frames "0-{last_frame}"', cwd=PROJECT_DIR)
-
-    # 7. Encode final MP4 via finish.sh (or ffmpeg fallback)
-    if os.path.exists(os.path.join(PROJECT_DIR, "finish.sh")):
-        run_cmd('bash finish.sh "Kuttettan Malayalam Story"', cwd=PROJECT_DIR)
-
-    # Locate generated MP4
-    rendered_mp4 = None
-    for root, _, files in os.walk(PROJECT_DIR):
-        for fn in files:
-            if fn.endswith(".mp4"):
-                rendered_mp4 = os.path.join(root, fn)
+    # 4. Mix subtle SFX/ambient bed if kit SFX exists, then stitch final MP4
+    sfx_pop = os.path.join(SKILLS_DIR, "kit", "public", "sfx", "pop.wav")
+    if not os.path.exists(sfx_pop):
+        # Search for pop.wav inside extracted skills folder
+        for r, _, files in os.walk(SKILLS_DIR):
+            if "pop.wav" in files:
+                sfx_pop = os.path.join(r, "pop.wav")
                 break
-        if rendered_mp4:
-            break
 
-    if not rendered_mp4 or not os.path.exists(rendered_mp4):
-        rendered_mp4 = OUTPUT_VIDEO
-        audio_input = os.path.join(PROJECT_DIR, "mixed.wav") if os.path.exists(os.path.join(PROJECT_DIR, "mixed.wav")) else voice_mp3_path
-        run_cmd(
-            f'ffmpeg -y -framerate 30 -i "{PROJECT_DIR}/frames/f%04d.jpg" -i "{audio_input}" '
-            f'-c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
-        )
-    else:
-        shutil.copy(rendered_mp4, OUTPUT_VIDEO)
+    final_audio = voice_full
+    if os.path.exists(sfx_pop) and len(scenes_timing) > 1:
+        # Place gentle transition pop at each scene change at low volume (25%)
+        mixed_audio = os.path.join(PROJECT_DIR, "final_audio.m4a")
+        delays = "|".join([str(int(s["start"] * 1000)) for s in scenes_timing[1:]])
+        if delays:
+            try:
+                run_cmd(
+                    f'ffmpeg -y -i "{voice_full}" -i "{sfx_pop}" '
+                    f'-filter_complex "[1:a]volume=0.25,adelay={delays}[sfx];[0:a][sfx]amix=inputs=2:duration=first:dropout_transition=0[out]" '
+                    f'-map "[out]" -c:a aac -b:a 192k "{mixed_audio}"'
+                )
+                final_audio = mixed_audio
+            except Exception as e:
+                print("SFX mix skipped:", e)
+
+    run_cmd(
+        f'ffmpeg -y -framerate 30 -i "{PROJECT_DIR}/frames/f%04d.jpg" -i "{final_audio}" '
+        f'-c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
+    )
 
     send_video_for_approval(
         OUTPUT_VIDEO,
-        "🎬 3D/2D Toon പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ താഴെ 'Approve' അമർത്തുക, അല്ലെങ്കിൽ മാറ്റങ്ങൾ വരുത്താൻ 'Modify' തിരഞ്ഞെടുക്കുക."
+        "🎬 2D ആനിമേഷൻ പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ താഴെ 'Approve' അമർത്തുക, അല്ലെങ്കിൽ മാറ്റങ്ങൾ വരുത്താൻ 'Modify' തിരഞ്ഞെടുക്കുക."
     )
     return OUTPUT_VIDEO
