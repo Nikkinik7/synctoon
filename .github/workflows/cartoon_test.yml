@@ -2,10 +2,12 @@ name: Cartoon Test - Full Telegram & YouTube Automation
 
 on:
   workflow_dispatch:
+    inputs:
+      telegram_update:
+        description: 'Telegram JSON Update from Apps Script'
+        required: false
+        default: ''
   schedule:
-    # ഓരോ 5 മിനിറ്റിലും പുതിയ Telegram മെസ്സേജുകൾ ചെക്ക് ചെയ്യുന്നു
-    - cron: '*/5 * * * *'
-    # ഓരോ മണിക്കൂറിലും 3 പുതിയ സ്റ്റോറി ഐഡിയകൾ Telegram-ലേക്ക് അയക്കുന്നു
     - cron: '0 * * * *'
 
 permissions:
@@ -34,7 +36,7 @@ jobs:
           pip install --upgrade pip
           pip install pillow edge-tts requests
 
-      - name: Send Hourly Story Ideas (Only on Hourly Trigger)
+      - name: Send Hourly Story Ideas
         if: github.event.schedule == '0 * * * *'
         env:
           GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
@@ -61,6 +63,7 @@ jobs:
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
+          TELEGRAM_UPDATE_JSON: ${{ github.event.inputs.telegram_update }}
         run: |
           python cartoon_test/telegram_controller.py poll
 
