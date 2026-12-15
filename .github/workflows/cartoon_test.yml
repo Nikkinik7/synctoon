@@ -1,15 +1,16 @@
-name: Cartoon Test - AI Director Preview
+name: Cartoon Test - Full Telegram & YouTube Automation
 
 on:
   workflow_dispatch:
-    inputs:
-      custom_story:
-        description: 'കഥ ഇവിടെ ടൈപ്പ് ചെയ്യാം (ശൂന്യമായിട്ടാൽ ഡിഫോൾട്ട് കഥ എടുക്കും)'
-        required: false
-        default: ''
+  schedule:
+    # ഓരോ 5 മിനിറ്റിലും Telegram-ൽ പുതിയ സ്ക്രിപ്റ്റോ Approve ക്ലിക്കോ വന്നോ എന്ന് ചെക്ക് ചെയ്യുന്നു
+    - cron: '*/5 * * * *'
+
+permissions:
+  contents: write
 
 jobs:
-  build-cartoon-preview:
+  telegram-cartoon-bot:
     runs-on: ubuntu-latest
 
     steps:
@@ -31,7 +32,7 @@ jobs:
           pip install --upgrade pip
           pip install pillow edge-tts requests
 
-      - name: Run AI Director Engine
+      - name: Process Telegram Messages & Build Video
         env:
           GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
@@ -41,5 +42,16 @@ jobs:
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
           TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
+          YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
+          YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
         run: |
-          python cartoon_test/ai_director_engine.py
+          python cartoon_test/telegram_controller.py poll
+
+      - name: Save Bot State & Preview Video for Approval
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add cartoon_test/work/bot_state.json cartoon_test/preview_output.mp4 || true
+          git commit -m "Update cartoon bot state and preview" || echo "No changes to commit"
+          git push || echo "Nothing to push"
