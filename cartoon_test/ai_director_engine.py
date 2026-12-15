@@ -92,7 +92,7 @@ def call_gemini_text(prompt, expect_json=False):
     raise RuntimeError(f"All models failed: {last_err}")
 
 # ==========================================
-# 2. FIX 1: MULTI-VOICE DIALOGUE & NARRATION SPLITTER
+# 2. MULTI-VOICE DIALOGUE & NARRATION SPLITTER
 # ==========================================
 def split_narration_and_dialogue(text, speaker_role):
     """
@@ -194,23 +194,20 @@ Return ONLY valid JSON with root key "scenes".
     return json.loads(raw)["scenes"]
 
 # ==========================================
-# 4. FIX 4 & 5: ARCHITECTURAL ENVIRONMENT & CACHED CONTINUITY
+# 4. ARCHITECTURAL ENVIRONMENT & CACHED CONTINUITY
 # ==========================================
 def draw_see_through_window(draw, wx, wy, ww, wh, frame_idx, weather="cloudy"):
     """ജനൽ ഒരിക്കലും കട്ട തവിട്ടുനിറം ആകില്ല; ഉള്ളിലൂടെ പുറത്തെ ആകാശവും മരങ്ങളും മഴയും കാണും"""
     sky = (110, 145, 175) if weather in ["rainy", "cloudy"] else (135, 206, 245)
     draw.rectangle([wx, wy, wx + ww, wy + wh], fill=sky, outline=(85, 50, 28), width=10)
-    # പുറത്തെ പച്ച കുന്നുകളും മരങ്ങളും
     draw.ellipse([wx + 10, wy + wh - 80, wx + ww - 10, wy + wh + 20], fill=(38, 115, 48))
     sway = math.sin(frame_idx * 0.08) * 8
     draw.ellipse([wx + 25 + sway, wy + 45, wx + ww - 25 + sway, wy + wh - 25], fill=(48, 145, 58))
-    # മഴയുണ്ടെങ്കിൽ ജനലിലൂടെ മഴത്തുള്ളികൾ കാണാം
     if weather == "rainy":
         for r in range(8):
             rx = wx + 20 + ((r * 23 + frame_idx * 3) % max(10, ww - 30))
             ry = wy + 15 + ((r * 31 + frame_idx * 12) % max(10, wh - 30))
             draw.line([rx, ry, rx - 4, ry + 14], fill=(210, 235, 255), width=2)
-    # ജനൽ അഴികൾ (Window Bars & Cross Frame)
     mid_x = wx + ww // 2
     mid_y = wy + wh // 2
     draw.line([mid_x, wy, mid_x, wy + wh], fill=(85, 50, 28), width=8)
@@ -222,35 +219,27 @@ def draw_rich_fallback_environment(draw, location_id, weather, frame_idx):
     """AI കോഡ് ഫെയിൽ ആയാലും ഒരിക്കലും Blank Grey വരില്ല; സമ്പൂർണ്ണ മുറിയോ പുറംകാഴ്ചയോ വരയ്ക്കും"""
     loc = location_id.lower()
     if any(k in loc for k in ["room", "kitchen", "house", "home", "hall", "bedroom"]):
-        # ചുമരും നിലവും
         draw.rectangle([0, 0, WIDTH, 780], fill=(242, 232, 210))
         draw.rectangle([0, 770, WIDTH, 785], fill=(165, 120, 80))
         draw.rectangle([0, 785, WIDTH, HEIGHT], fill=(145, 102, 68))
-        # ജനൽ (പുറത്തെ കാഴ്ച സഹിതം)
         draw_see_through_window(draw, 430, 170, 210, 230, frame_idx, weather)
-        # ചുമരിലെ ക്ലോക്ക് (ചലിക്കുന്ന സൂചി)
         draw.ellipse([110, 165, 205, 260], fill=(255, 255, 255), outline=(55, 38, 25), width=6)
         ang = frame_idx * 0.04
         draw.line([157, 212, 157 + math.cos(ang) * 30, 212 + math.sin(ang) * 30], fill=(20, 20, 20), width=3)
         draw.line([157, 212, 157, 188], fill=(180, 40, 40), width=3)
-        # ഫോട്ടോ ഫ്രെയിം
         draw.rectangle([245, 175, 365, 265], fill=(185, 215, 235), outline=(95, 55, 30), width=7)
         draw.ellipse([275, 205, 335, 255], fill=(55, 135, 65))
-        # മേശയും കസേരയും
         draw.rectangle([80, 580, 290, 600], fill=(125, 78, 42))
         draw.rectangle([100, 600, 118, 785], fill=(105, 62, 32))
         draw.rectangle([252, 600, 270, 785], fill=(105, 62, 32))
     else:
-        # പുറംകാഴ്ച (മുറ്റം / റോഡ് / കാട്)
         sky = (85, 105, 125) if weather in ["rainy", "cloudy"] else (120, 195, 245)
         draw.rectangle([0, 0, WIDTH, 780], fill=sky)
         draw.ellipse([-80, 560, 460, 840], fill=(34, 98, 44))
         draw.ellipse([300, 540, 840, 840], fill=(28, 84, 38))
-        # വീടിന്റെ വരാന്ത പശ്ചാത്തലത്തിൽ
         draw.rectangle([120, 430, 600, 780], fill=(238, 224, 198), outline=(140, 110, 85), width=3)
         draw.polygon([(80, 430), (360, 290), (640, 430)], fill=(168, 56, 44))
         draw.rectangle([310, 540, 410, 780], fill=(105, 62, 34))
-        # നിലം
         draw.rectangle([0, 780, WIDTH, HEIGHT], fill=(95, 82, 70))
         if weather == "rainy":
             for r in range(60):
@@ -269,6 +258,7 @@ Props to draw clearly: {json.dumps(scene['props_list'], ensure_ascii=False)}
 
 CRITICAL VISUAL RULES:
 - If drawing any window, NEVER fill it with brown or solid dark color! Always fill the window glass with light blue/grey sky, green swaying trees (`math.sin(frame_idx * 0.08)`), and thin window bars on top.
+- Never draw floating tea cups or utensils in mid-air outdoors.
 - Draw rich, colorful 2D vector objects with outlines (`outline=(40, 40, 40)`).
 - Do NOT draw human characters.
 - Do NOT import anything (`math` and `random` are global).
@@ -281,7 +271,7 @@ CRITICAL VISUAL RULES:
     return code
 
 # ==========================================
-# 5. FIX 2, 3 & 6: UPGRADED CHARACTERS (SAREE, POSES, HELD ITEMS)
+# 5. UPGRADED CHARACTERS (SAREE, POSES, HELD ITEMS)
 # ==========================================
 COLOR_MAP = {
     "red": (205, 58, 48), "blue": (42, 108, 178), "green": (42, 138, 72),
@@ -299,7 +289,6 @@ def parse_color(c_name):
 
 def draw_held_prop(draw, item, hx, hy, frame_idx):
     if item == "tea_cup":
-        # സോസറും ചായക്കപ്പും ആവി പറക്കുന്നതും
         draw.ellipse([hx - 18, hy + 8, hx + 18, hy + 16], fill=(245, 245, 245), outline=(50, 50, 50), width=2)
         draw.rounded_rectangle([hx - 11, hy - 10, hx + 11, hy + 10], radius=4, fill=(255, 255, 255), outline=(50, 50, 50), width=2)
         steam = math.sin(frame_idx * 0.25) * 4
@@ -319,7 +308,6 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
     dress_col = parse_color(char_info.get("dress_color") or char_info.get("shirt_color", "blue"))
     held_item = char_info.get("holding_item", "none").lower()
 
-    # നടക്കുകയോ ഓടുകയോ ആണെങ്കിൽ X-axis-ൽ ചലനം നൽകുന്നു
     if "run" in action:
         cx = int(base_x + (scene_progress - 0.5) * 180)
     elif "walk" in action:
@@ -342,7 +330,7 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
     hair_color = (225, 225, 230) if "grand" in role else (24, 24, 28)
     is_female = role in ["woman", "grandmother", "girl"]
 
-    # 1. കാലുകൾ (ഇരിക്കുകയാണെങ്കിൽ മടക്കിയ നിലയിൽ)
+    # 1. കാലുകൾ
     if "sit" in action:
         draw.rounded_rectangle([cx - 25 * scale, cy + 120 * scale, cx + 35 * scale, cy + 145 * scale], radius=8, fill=skin, outline=outline, width=2)
         draw.rounded_rectangle([cx + 15 * scale, cy + 125 * scale, cx + 35 * scale, cy + 205 * scale], radius=8, fill=skin, outline=outline, width=2)
@@ -353,7 +341,6 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
 
     # 2. വസ്ത്രം (സ്ത്രീകൾക്ക് സാരിയും മുന്താണിയും / പുരുഷന്മാർക്ക് ഷർട്ടും മുണ്ടും)
     if is_female:
-        # സാരി / പാവാട (താഴെ വരെ നീളമുള്ളത്)
         saree_dark = tuple(max(0, c - 35) for c in dress_col)
         draw.polygon([
             (cx - 38 * scale, cy + 65 * scale),
@@ -361,11 +348,8 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
             (cx + 50 * scale, cy + 215 * scale),
             (cx - 50 * scale, cy + 215 * scale)
         ], fill=dress_col, outline=outline)
-        # സാരിയുടെ കര (Golden Border)
         draw.rectangle([cx - 48 * scale, cy + 202 * scale, cx + 48 * scale, cy + 214 * scale], fill=(225, 175, 55))
-        # ബ്ലൗസ്
         draw.rounded_rectangle([cx - 42 * scale, cy - 22 * scale, cx + 42 * scale, cy + 70 * scale], radius=18, fill=saree_dark, outline=outline, width=2)
-        # സാരിയുടെ മുന്താണി (Diagonal Pallu)
         draw.polygon([
             (cx - 38 * scale, cy - 22 * scale),
             (cx - 12 * scale, cy - 22 * scale),
@@ -373,10 +357,8 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
             (cx + 15 * scale, cy + 72 * scale)
         ], fill=dress_col, outline=outline)
     else:
-        # മുണ്ട്
         draw.rounded_rectangle([cx - 40 * scale, cy + 75 * scale, cx + 40 * scale, cy + 182 * scale], radius=10, fill=(248, 248, 245), outline=outline, width=2)
         draw.rectangle([cx - 39 * scale, cy + 166 * scale, cx + 39 * scale, cy + 173 * scale], fill=(215, 165, 55))
-        # ഷർട്ട്
         draw.rounded_rectangle([cx - 45 * scale, cy - 25 * scale, cx + 45 * scale, cy + 82 * scale], radius=20, fill=dress_col, outline=outline, width=2)
 
     # 3. കഴുത്തും തലയും
@@ -386,11 +368,10 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
     # 4. മുടി & പൊട്ട്
     draw.pieslice([cx - 45 * scale, cy - 150 * scale, cx + 45 * scale, cy - 92 * scale], start=180, end=360, fill=hair_color)
     if is_female:
-        # പിന്നിലെ മുടിക്കെട്ട് + നെറ്റിയിലെ ചുവന്ന പൊട്ട്
         draw.ellipse([cx - 26 * scale, cy - 160 * scale, cx + 26 * scale, cy - 128 * scale], fill=hair_color)
         draw.ellipse([cx - 4 * scale, cy - 110 * scale, cx + 4 * scale, cy - 102 * scale], fill=(205, 30, 30))
 
-    # 5. കണ്ണുകൾ (ജനലിലേക്ക് നോക്കുമ്പോൾ കൃഷ്ണമണി വശത്തേക്ക് തിരിയും)
+    # 5. കണ്ണുകൾ
     eye_y = cy - 92 * scale
     look_off = 5 * scale if "look" in action else 0
     if frame_idx % 48 != 0:
@@ -415,13 +396,12 @@ def draw_character_entity(draw, char_info, frame_idx, scene_progress, is_speakin
         else:
             draw.line([cx - 11 * scale, mouth_y + 2 * scale, cx + 11 * scale, mouth_y + 2 * scale], fill=(120, 40, 40), width=3)
 
-    # 7. കൈകളും കയ്യിൽ പിടിച്ചിരിക്കുന്ന വസ്തുവും (Held Item)
+    # 7. കൈകളും കയ്യിൽ പിടിച്ചിരിക്കുന്ന വസ്തുവും
     arm_col = tuple(max(0, c - 35) for c in dress_col) if is_female else dress_col
     arm_s = math.sin(frame_idx * speed) * 14 * scale if is_move else 0
     draw.line([cx - 42 * scale, cy - 10 * scale, cx - 56 * scale, cy + 52 * scale + arm_s], fill=arm_col, width=max(8, int(16 * scale)))
 
     if held_item != "none":
-        # വലത് കൈ മുന്നിലേക്ക് മടക്കി സാധനം പിടിക്കുന്നു
         hx, hy = cx + 52 * scale, cy + 28 * scale
         draw.line([cx + 42 * scale, cy - 10 * scale, hx, hy], fill=arm_col, width=max(8, int(16 * scale)))
         draw.ellipse([hx - 8 * scale, hy - 8 * scale, hx + 8 * scale, hy + 8 * scale], fill=skin, outline=outline, width=1)
@@ -509,7 +489,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
     with open(f"{WORK_DIR}/latest_plan.json", "w", encoding="utf-8") as f:
         json.dump(scenes, f, ensure_ascii=False, indent=2)
 
-    # Fix 5: ഒരേ location_id ആണെങ്കിൽ പഴയ ബാക്ക്ഗ്രൗണ്ട് ഫംഗ്ഷൻ തന്നെ തുടർച്ചയായി ഉപയോഗിക്കും
     location_draw_cache = {}
     draw_funcs = {}
     for idx, sc in enumerate(scenes):
@@ -528,7 +507,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
                 location_draw_cache[loc_id] = None
                 draw_funcs[idx] = None
 
-    # Fix 1: ഓരോ സീനിലെയും ഡയലോഗും നറേഷനും വേർതിരിച്ച് വ്യത്യസ്ത ശബ്ദങ്ങളിൽ ജനറേറ്റ് ചെയ്യുന്നു
     scene_audio_Timeline = []
     all_norm_files = []
     seg_counter = 0
@@ -571,7 +549,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
     if not custom_audio_path:
         subprocess.run(["ffmpeg", "-y", "-f", "concat", "-safe", "0", "-i", concat_txt, "-c", "copy", voice_track], check=True)
 
-    # Fix 7: നേരിയ പശ്ചാത്തല സംഗീതം (Soft Ambient Bed) സൃഷ്ടിച്ച് മിക്സ് ചെയ്യുന്നു
     final_audio = f"{WORK_DIR}/final_mixed_audio.mp3"
     total_dur = get_audio_duration(voice_track) + 0.5
     subprocess.run([
@@ -600,7 +577,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
         total_scene_dur = sum(x["dur"] for x in sub_tl)
         total_scene_frames = max(1, int(round(total_scene_dur * FPS)))
 
-        # ഓരോ ഫ്രെയിമിലും ഡയലോഗ് നടക്കുന്നുണ്ടോ എന്ന് കൃത്യമായി കണക്കാക്കുന്നു
         frame_dialogue_flags = []
         for item in sub_tl:
             f_count = max(1, int(round(item["dur"] * FPS)))
@@ -612,7 +588,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
             img = Image.new("RGB", (WIDTH, HEIGHT), (235, 230, 220))
             draw = ImageDraw.Draw(img)
 
-            # പശ്ചാത്തലം വരയ്ക്കുന്നു (Blank Grey ഒരിക്കലും വരില്ല)
             drawn_ok = False
             if draw_funcs[idx]:
                 try:
@@ -623,7 +598,6 @@ async def build_video_from_story(story_text, custom_audio_path=None):
             if not drawn_ok:
                 draw_rich_fallback_environment(draw, sc.get("location_id", ""), sc.get("weather", "clear"), global_frame)
 
-            # കഥാപാത്രങ്ങൾ (ഡയലോഗ് ഉള്ള ഫ്രെയിമിൽ മാത്രം സംസാരിക്കുന്ന ആളുടെ വായ അനങ്ങും)
             speaking_name = sc.get("speaking_character")
             is_dialogue_now = frame_dialogue_flags[f_idx] if f_idx < len(frame_dialogue_flags) else False
             progress = f_idx / max(1, total_scene_frames)
