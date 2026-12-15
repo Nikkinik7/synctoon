@@ -15,27 +15,62 @@ TG_FILE_BASE = "".join(["ht", "tps://", "api.telegram.org/file/bot", BOT_TOKEN])
 
 STATE_FILE = "cartoon_test/bot_state.json"
 
+STYLE_NAMES = {
+    "stick-figure": "🏃 Stick-Figure (സ്റ്റിക്മാൻ ക്യാരക്ടർ)",
+    "kurzgesagt": "🎨 Kurzgesagt (കളർഫുൾ 2D കാർട്ടൂൺ)",
+    "breakdown": "📊 Breakdown (എക്സ്പ്ലൈനർ സ്റ്റൈൽ)",
+    "dan-koe": "🖤 Dan Koe (മിനിമൽ ലൈൻ ആർട്ട്)"
+}
+
+
 def load_state():
     if os.path.exists(STATE_FILE):
         try:
             with open(STATE_FILE, "r", encoding="utf-8") as f:
-                return json.load(f)
+                data = json.load(f)
+                if "style" not in data:
+                    data["style"] = "kurzgesagt"
+                return data
         except Exception:
             pass
-    return {"last_update_id": 0, "ideas": [], "current_story": "", "current_title": ""}
+    return {"last_update_id": 0, "ideas": [], "current_story": "", "current_title": "", "style": "kurzgesagt"}
+
 
 def save_state(state):
     os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
-def send_tg_message(text, target_chat=None):
+
+def send_tg_message(text, target_chat=None, reply_markup=None):
     cid = target_chat or CHAT_ID
-    r = requests.post(f"{TG_BASE}/sendMessage", data={"chat_id": cid, "text": text[:4000]}, timeout=30)
+    payload = {"chat_id": cid, "text": text[:4000]}
+    if reply_markup:
+        payload["reply_markup"] = json.dumps(reply_markup)
+    r = requests.post(f"{TG_BASE}/sendMessage", data=payload, timeout=30)
     print(f"SendMessage status: {r.status_code}")
+
 
 def answer_callback(callback_id, text=""):
     requests.post(f"{TG_BASE}/answerCallbackQuery", data={"callback_query_id": callback_id, "text": text}, timeout=15)
+
+
+def send_style_menu(current_style):
+    keyboard = {
+        "inline_keyboard": [
+            [{"text": "🏃 Stick-Figure (സ്റ്റിക്മാൻ)", "callback_data": "set_style:stick-figure"}],
+            [{"text": "🎨 Kurzgesagt (2D കാർട്ടൂൺ)", "callback_data": "set_style:kurzgesagt"}],
+            [{"text": "📊 Breakdown (എക്സ്പ്ലൈനർ)", "callback_data": "set_style:breakdown"}],
+            [{"text": "🖤 Dan Koe (മിനിമൽ ആർട്ട്)", "callback_data": "set_style:dan-koe"}]
+        ]
+    }
+    cur_label = STYLE_NAMES.get(current_style, current_style)
+    msg = (
+        f"🎭 നിലവിലെ ആനിമേഷൻ സ്റ്റൈൽ: {cur_label}\n\n"
+        "താഴെ കാണുന്നവയിൽ ഏത് ക്യാരക്ടർ / ആനിമേഷൻ സ്റ്റൈലാണ് വേണ്ടതെന്ന് തിരഞ്ഞെടുക്കുക:"
+    )
+    send_tg_message(msg, reply_markup=keyboard)
+
 
 def generate_three_ideas():
     prompt = """
@@ -46,21 +81,24 @@ Return ONLY valid JSON:
     raw = call_gemini_text(prompt, expect_json=True)
     return json.loads(raw)["ideas"][:3]
 
+
 def send_hourly_ideas(target_chat=None):
     state = load_state()
     ideas = generate_three_ideas()
     state["ideas"] = ideas
     save_state(state)
 
-    msg = "💡 പുതിയ 3 കാർട്ടൂൺ സ്റ്റോറി ഐഡിയകൾ തയ്യാറായി:\n\n"
+    cur_label = STYLE_NAMES.get(state.get("style", "kurzgesagt"), "Kurzgesagt")
+    msg = f"💡 പുതിയ 3 സ്റ്റോറി ഐഡിയകൾ (സ്റ്റൈൽ: {cur_label}):\n\n"
     for i, item in enumerate(ideas, 1):
         msg += f"{i}️⃣ {item['title']}\n{item['summary']}\n\n"
-    msg += "👉 ഏതെങ്കിലും ഒന്ന് തിരഞ്ഞെടുക്കാൻ 1, 2, അല്ലെങ്കിൽ 3 എന്ന് അയക്കുക. അല്ലെങ്കിൽ നിങ്ങളുടെ സ്വന്തം മലയാളം സ്ക്രിപ്റ്റ് നേരിട്ട് അയക്കുക!"
+    msg += "👉 ഏതെങ്കിലും ഒന്ന് തിരഞ്ഞെടുക്കാൻ 1, 2, അല്ലെങ്കിൽ 3 എന്ന് അയക്കുക.\n🎭 സ്റ്റൈൽ മാറ്റാൻ /style എന്ന് അയക്കുക."
     send_tg_message(msg, target_chat=target_chat)
+
 
 def expand_idea_to_script(idea_obj):
     prompt = f"""
-Write a short, engaging Malayalam story script (4 to 5 sentences, ~45 seconds) based on this idea:
+Write a short, engaging Malayalam story script (4 to 5 sentences, ~40 seconds) based on this idea:
 Title: {idea_obj['title']}
 Idea: {idea_obj['summary']}
 
@@ -70,6 +108,7 @@ Rules:
 - Return ONLY the Malayalam story text, nothing else.
 """
     return call_gemini_text(prompt, expect_json=False).strip()
+
 
 def modify_existing_story(old_story, instruction):
     prompt = f"""
@@ -81,6 +120,7 @@ Return ONLY the updated Malayalam story text.
 """
     return call_gemini_text(prompt, expect_json=False).strip()
 
+
 def download_telegram_file(file_id, save_path):
     r = requests.get(f"{TG_BASE}/getFile", params={"file_id": file_id}, timeout=30).json()
     file_path = r["result"]["file_path"]
@@ -89,6 +129,7 @@ def download_telegram_file(file_id, save_path):
         f.write(file_data)
     return save_path
 
+
 async def process_single_update(upd, state):
     if "callback_query" in upd:
         cb = upd["callback_query"]
@@ -96,6 +137,15 @@ async def process_single_update(upd, state):
         data = cb.get("data", "")
         sender_id = str(cb["from"]["id"])
         if sender_id != CHAT_ID:
+            return
+
+        if data.startswith("set_style:"):
+            chosen_style = data.split(":", 1)[1].strip()
+            state["style"] = chosen_style
+            save_state(state)
+            label = STYLE_NAMES.get(chosen_style, chosen_style)
+            answer_callback(cb_id, f"സ്റ്റൈൽ മാറ്റി: {chosen_style}")
+            send_tg_message(f"✅ ആനിമേഷൻ സ്റ്റൈൽ '{label}' ആയി സെറ്റ് ചെയ്തു!\n\nഇനി നിങ്ങളുടെ മലയാളം കഥയോ സ്ക്രിപ്റ്റോ അയക്കുക, അല്ലെങ്കിൽ /ideas അയക്കുക.")
             return
 
         if data == "approve_yt":
@@ -114,7 +164,7 @@ async def process_single_update(upd, state):
 
         elif data == "modify_req":
             answer_callback(cb_id, "മാറ്റങ്ങൾ ടൈപ്പ് ചെയ്ത് അയക്കുക")
-            send_tg_message("✏️ എന്തൊക്കെ മാറ്റങ്ങളാണ് വേണ്ടതെന്ന് Modify: ... എന്ന് തുടങ്ങി ടൈപ്പ് ചെയ്ത് അയക്കുക.\n(ഉദാ: Modify: അമ്മയ്ക്ക് പച്ച സാരി നൽകുക, അവസാനം മഴ പെയ്യിക്കുക)")
+            send_tg_message("✏️ എന്തൊക്കെ മാറ്റങ്ങളാണ് വേണ്ടതെന്ന് Modify: ... എന്ന് തുടങ്ങി ടൈപ്പ് ചെയ്ത് അയക്കുക.")
         return
 
     msg = upd.get("message", {})
@@ -122,57 +172,78 @@ async def process_single_update(upd, state):
     if sender_id != CHAT_ID:
         return
 
+    active_style = state.get("style", "kurzgesagt")
+
     audio_obj = msg.get("audio") or msg.get("voice")
     if audio_obj:
         if not state.get("current_story"):
             send_tg_message("⚠️ ആദ്യം ഒരു കഥയോ സ്ക്രിപ്റ്റോ അയക്കുക, അതിനുശേഷം ഓഡിയോ അയച്ചാൽ വീഡിയോയിൽ അറ്റാച്ച് ചെയ്യാം.")
             return
-        send_tg_message("🎙️ നിങ്ങൾ അയച്ച പുതിയ ഓഡിയോ ലഭിച്ചു! പഴയ ഓഡിയോ മാറ്റി വീഡിയോ റീ-റെൻഡർ ചെയ്യുന്നു...")
+        send_tg_message("🎙️ പുതിയ ഓഡിയോ ലഭിച്ചു! വീഡിയോ റീ-റെൻഡർ ചെയ്യുന്നു...")
         custom_audio_file = f"{WORK_DIR}/user_custom_audio.mp3"
         download_telegram_file(audio_obj["file_id"], custom_audio_file)
-        await build_video_from_story(state["current_story"], custom_audio_path=custom_audio_file)
+        await build_video_from_story(state["current_story"], custom_audio_path=custom_audio_file, style=active_style)
         return
 
     text = msg.get("text", "").strip()
     if not text:
         return
 
+    if text.lower() in ["/style", "style", "/styles"]:
+        send_style_menu(active_style)
+        return
+
     if text in ["1", "2", "3"]:
         idx = int(text) - 1
         ideas = state.get("ideas", [])
-        # bot_state.json സേവ് ആയിട്ടില്ലെങ്കിൽ പോലും ഉടൻ പുതിയ ഐഡിയകൾ എടുത്ത് മുന്നോട്ട് പോകും
         if idx >= len(ideas):
             ideas = generate_three_ideas()
             state["ideas"] = ideas
 
         chosen = ideas[idx]
-        send_tg_message(f"⏳ '{chosen['title']}' എന്നതിന്റെ പൂർണ്ണ സ്ക്രിപ്റ്റും വീഡിയോയും തയ്യാറാക്കുന്നു (1-2 മിനിറ്റ്)...")
+        send_tg_message(f"⏳ '{chosen['title']}' ({active_style}) തയ്യാറാക്കുന്നു (1-2 മിനിറ്റ്)...")
         full_script = expand_idea_to_script(chosen)
         state["current_story"] = full_script
         state["current_title"] = f"{chosen['title']} | @Kuttettan #Shorts"
         save_state(state)
-        await build_video_from_story(full_script)
+        await build_video_from_story(full_script, style=active_style)
 
     elif text.lower().startswith("modify:"):
         if not state.get("current_story"):
             send_tg_message("⚠️ മാറ്റം വരുത്താൻ നിലവിൽ സ്ക്രിപ്റ്റ് ഒന്നുമില്ല.")
             return
         instruction = text.split(":", 1)[1].strip()
-        send_tg_message("🔄 നിങ്ങളുടെ നിർദ്ദേശപ്രകാരം കഥയും സീനുകളും പുതുക്കി വീഡിയോ നിർമ്മിക്കുന്നു...")
+        send_tg_message("🔄 കഥയും സീനുകളും പുതുക്കി വീഡിയോ നിർമ്മിക്കുന്നു...")
         updated_story = modify_existing_story(state["current_story"], instruction)
         state["current_story"] = updated_story
         save_state(state)
-        await build_video_from_story(updated_story)
+        await build_video_from_story(updated_story, style=active_style)
 
     elif text.lower() in ["/ideas", "ideas", "/start"]:
         send_hourly_ideas()
 
-    elif len(text) > 25 and not text.startswith("/"):
-        send_tg_message("🎬 നിങ്ങളുടെ സ്ക്രിപ്റ്റ് ലഭിച്ചു! സീനുകൾ അനലൈസ് ചെയ്ത് വീഡിയോ നിർമ്മിക്കുന്നു (1-2 മിനിറ്റ്)...")
-        state["current_story"] = text
-        state["current_title"] = "Malayalam Nostalgia Story | @Kuttettan #Shorts"
+    elif len(text) > 20 and not text.startswith("/"):
+        # Check optional inline style prefix like "stick: ..." or "breakdown: ..."
+        story_body = text
+        for prefix, st_key in [
+            ("stick:", "stick-figure"),
+            ("stickman:", "stick-figure"),
+            ("kurzgesagt:", "kurzgesagt"),
+            ("breakdown:", "breakdown"),
+            ("explainer:", "breakdown"),
+            ("dankoe:", "dan-koe")
+        ]:
+            if text.lower().startswith(prefix):
+                active_style = st_key
+                story_body = text.split(":", 1)[1].strip()
+                break
+
+        send_tg_message(f"🎬 സ്ക്രിപ്റ്റ് ലഭിച്ചു! '{STYLE_NAMES.get(active_style, active_style)}' സ്റ്റൈലിൽ വീഡിയോ നിർമ്മിക്കുന്നു (1-2 മിനിറ്റ്)...")
+        state["current_story"] = story_body
+        state["current_title"] = "Malayalam Story | @Kuttettan #Shorts"
         save_state(state)
-        await build_video_from_story(text)
+        await build_video_from_story(story_body, style=active_style)
+
 
 async def main_poll():
     if not BOT_TOKEN or not CHAT_ID:
@@ -203,6 +274,7 @@ async def main_poll():
     finally:
         if saved_wh:
             requests.get(f"{TG_BASE}/setWebhook", params={"url": saved_wh, "drop_pending_updates": "true"}, timeout=15)
+
 
 if __name__ == "__main__":
     mode = sys.argv[1] if len(sys.argv) > 1 else "poll"
