@@ -129,6 +129,33 @@ def extract_js_code(raw_text):
     return raw_text.strip()
 
 
+def patch_toon_js_safety(project_dir):
+    """Patch toon.js so unknown expressions or outfits fall back safely instead of throwing TypeError."""
+    for rel in ["toon.js", "web/toon.js"]:
+        p = os.path.join(project_dir, rel)
+        if not os.path.exists(p):
+            continue
+        with open(p, "r", encoding="utf-8") as f:
+            code = f.read()
+
+        # Patch faceFront to fallback to FACE.neutral or first entry in FACE if expression name is invalid
+        patched = re.sub(
+            r"(function\s+faceFront\s*\([^)]*\)\s*\{)",
+            r"\1\n  if (typeof FACE !== 'undefined' && !FACE[expr]) { expr = FACE.neutral ? 'neutral' : Object.keys(FACE)[0]; }",
+            code
+        )
+        # Also patch romanFront if opts or outfitKey is invalid
+        patched = re.sub(
+            r"(function\s+romanFront\s*\([^)]*\)\s*\{)",
+            r"\1\n  opts = opts || {};\n  if (typeof OUTFITS !== 'undefined' && !OUTFITS[outfitKey]) { outfitKey = Object.keys(OUTFITS)[0]; }",
+            patched
+        )
+        if patched != code:
+            with open(p, "w", encoding="utf-8") as f:
+                f.write(patched)
+            print(f"Patched {p} with safe expression & outfit fallbacks.")
+
+
 def inject_safe_math_helpers(js_code):
     """Ensure common math/easing helpers exist without causing redeclaration errors."""
     lines = js_code.splitlines()
@@ -224,7 +251,7 @@ Write a complete, clean replacement `story.js` that visually illustrates the Mal
 1. Keep exact ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) from the reference `story.js`.
 2. Build clear, colorful 3D props from primitives/textures representing the exact objects in the Malayalam story, placed behind or beside the characters (`z <= -1.2`) so the front view (`z > 0`) stays unobstructed.
 3. Match shot timing to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
-4. Keep characters grounded on the surface (`y` aligned to ground/deck) with valid outfit keys, poses, and expressions from the reference.
+4. Keep characters grounded on the surface (`y` aligned to ground/deck) and ONLY use valid outfit keys, poses, and expressions seen in the reference `story.js` (e.g., `'neutral'`, `'happy'`, `'sad'`, `'angry'`, `'surprised'`, `'stubborn'`, `'squint'`).
 5. Return ONLY valid JavaScript code for `story.js`.
 
 ### MALAYALAM STORY SCRIPT:
@@ -253,6 +280,9 @@ async def build_video_from_story(story_text, custom_audio_path=None):
     setup_script = os.path.abspath(os.path.join(KIT_DIR, "tools", "setup.sh"))
     abs_project = os.path.abspath(PROJECT_DIR)
     run_cmd(f"bash '{setup_script}' '{abs_project}'")
+
+    # Patch toon.js for safe fallback on unknown expressions/outfits
+    patch_toon_js_safety(PROJECT_DIR)
 
     # Copy example audio.py as baseline synth/SFX generator
     example_audio = os.path.join(KIT_DIR, "example", "soldier", "audio.py")
