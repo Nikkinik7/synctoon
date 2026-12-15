@@ -47,7 +47,7 @@ def call_gemini_text(prompt, expect_json=False):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.7}
+                "generationConfig": {"temperature": 0.6}
             }
             if expect_json:
                 payload["generationConfig"]["responseMimeType"] = "application/json"
@@ -166,17 +166,24 @@ def generate_story_js(story_text, phrases_json_str):
         motion_js_head = f.read()[:3000]
 
     prompt = f"""
-You are an expert 3D/2D Toon Animation Director using a Three.js + Canvas card engine (`story.js`).
+You are an expert 3D/2D Toon Animation Director using a Three.js + Canvas card engine (`story.js`) rendering in **9:16 vertical portrait (1080x1920)**.
 Study the exact structure, imports, exports, coordinate conventions, and helper calls in the working reference `story.js` below, and write a complete, bug-free replacement `story.js` that visually illustrates the Malayalam story below!
 
-### CRITICAL RULES (DO NOT BREAK THE ENGINE):
-1. Preserve the exact same ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) used in the reference `story.js`.
-2. Define or import every helper function you call (never call undefined functions like `smooth` without defining them, and never redeclare imported names).
-3. Illustrate the Malayalam story literally with clear 3D props built from primitives/textures (e.g., mango tree with yellow/green mangoes, coconut bunch, wooden house, rain, paper boat, school bag, letters, food, village path) so every key object mentioned in the story is clearly visible on screen!
-4. Match shot timing directly to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
-5. Keep characters properly grounded on the ground/deck (`y` aligned to surface), facing the camera or each other, with valid outfit keys, poses, and expressions from `roman.js`.
-6. Keep cameras clear of walls/trees (`d` around 3.2 to 7.0 m, never blocked by foreground objects) with smooth `camFromKeys` movement so no shot is static.
-7. Return ONLY valid JavaScript code for `story.js` (no markdown explanation outside code).
+### CRITICAL CAMERA, FRAMING & STAGING RULES (MUST OBEY):
+1. **NEVER ZOOM TOO CLOSE OR HIT OBJECTS:**
+   - This is a narrow 9:16 vertical frame! In `camAt` / `camFromKeys`, the camera distance `d` MUST ALWAYS be between **`6.0` and `10.5` meters** (use `7.5` to `9.5` for wide/two-shot framing, and never less than `5.5` even for close-ups so full characters and props stay clearly visible without extreme zoom).
+   - Keep camera yaw (`az` / angle) within **`-0.35` to `+0.35` radians** (front-facing semi-circle) and camera height/pitch (`el`) gentle (`0.12` to `0.28` radians) looking at `target: [x, 1.15, z]`.
+   - **CLEAR CAMERA CORRIDOR:** Place ALL actors near `z = -0.5` to `+0.5` (with `x` spread nicely between `-1.4` and `+1.4`). Place ALL background scenery, trees, pillars, houses, and walls **BEHIND** the actors (`z <= -2.0`). **NEVER** place any pillar, tree, wall, or prop at `z > 0.8` or between the camera and the actors, so the camera NEVER clips inside a tree or pillar!
+2. **SHARP, CLEAR VISUALS (LOW BLUR):**
+   - In `dofAt(f)`, keep `cInf` very subtle (`0` to `3.5` max) so the background scenery and story props remain crisp and readable rather than heavily blurred.
+3. **LITERAL STORY PROPS & VISUAL STORYTELLING:**
+   - Build clear, colorful 3D props from primitives/textures representing the exact objects in the Malayalam story (e.g., mango tree with bright yellow/orange mangoes, house, glass/cup on a table, boat on river, rain drops, bag, letters, food) positioned clearly beside or behind the characters (`z = -1.5` to `-3.5`, `x = -1.8` to `+1.8`) so the viewer immediately sees every story element!
+4. **ENGINE COMPATIBILITY:**
+   - Preserve the exact same ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) used in the reference `story.js`.
+   - Define or import every helper function you call (never redeclare imported names).
+   - Match shot timing directly to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
+   - Keep characters properly grounded on the ground/deck (`y` aligned to surface), facing the camera (`yaw` near `0`) or angled slightly toward each other, with valid outfit keys, poses, and expressions from `roman.js`.
+   - Return ONLY valid JavaScript code for `story.js` (no markdown explanation outside code).
 
 ### MALAYALAM STORY SCRIPT:
 {story_text}
