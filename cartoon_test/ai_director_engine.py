@@ -12,7 +12,7 @@ import urllib.request
 from PIL import Image, ImageDraw, ImageFont
 
 # ==========================================
-# 1. SYNCTOON REPO SECRETS (GEMINI_API_KEY_1..5 & GEMINI_API_KEYS)
+# 1. SYNCTOON REPO SECRETS & AUTO MODEL DISCOVERY
 # ==========================================
 def load_gemini_keys():
     keys = []
@@ -35,17 +35,39 @@ def load_gemini_keys():
 
 API_KEYS = load_gemini_keys()
 
-# 404 ഒഴിവാക്കാൻ നിലവിലുള്ള Gemini 3.x മോഡലുകൾ ക്രമത്തിൽ പരീക്ഷിക്കുന്നു
-TEXT_MODELS = [
+def discover_available_models(api_key):
+    """ഈ API കീയിൽ 404 വരാതെ പ്രവർത്തിക്കുന്ന യഥാർത്ഥ മോഡലുകൾ കണ്ടെത്തുന്നു"""
+    url = f"https://generativelanguage.googleapis.com/v1beta/models?key={api_key}"
+    try:
+        with urllib.request.urlopen(url, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+            text_models = []
+            tts_models = []
+            for m in data.get("models", []):
+                name = m.get("name", "").replace("models/", "")
+                methods = m.get("supportedGenerationMethods", [])
+                if "generateContent" in methods:
+                    if "tts" in name.lower():
+                        tts_models.append(name)
+                    elif "flash" in name.lower() and "image" not in name.lower() and "audio" not in name.lower():
+                        text_models.append(name)
+            return text_models, tts_models
+    except Exception as e:
+        print(f"Model discovery warning: {e}")
+        return [], []
+
+# കീയിൽ നിന്ന് ലഭിക്കുന്ന മോഡലുകൾ + സുരക്ഷിത ഫാൾബാക്ക് ലിസ്റ്റ്
+_discovered_text, _discovered_tts = discover_available_models(API_KEYS[0]) if API_KEYS else ([], [])
+TEXT_MODELS = list(dict.fromkeys(_discovered_text + [
+    "gemini-3.5-flash-lite",
     "gemini-3.8-flash",
     "gemini-3.5-flash",
-    "gemini-3.5-flash-lite",
-    "gemini-3.1-flash-lite"
-]
-TTS_MODELS = [
-    "gemini-2.5-flash-preview-tts",
-    "gemini-3.5-flash"
-]
+    "gemini-3.1-flash-lite",
+    "gemini-2.0-flash"
+]))
+TTS_MODELS = list(dict.fromkeys(_discovered_tts + [
+    "gemini-2.5-flash-preview-tts"
+]))
 TTS_VOICE = "Puck"
 
 WIDTH, HEIGHT = 720, 1280
@@ -76,18 +98,17 @@ def call_gemini_text(prompt, expect_json=False):
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
                     res = json.loads(resp.read().decode("utf-8"))
-                    print(f"Success with {model_name} (Key {idx})")
+                    print(f"[OK] Model: {model_name} | Key {idx}")
                     return res["candidates"][0]["content"]["parts"][0]["text"]
             except Exception as e:
                 last_err = e
                 err_str = str(e)
-                print(f"{model_name} | Key {idx} failed: {err_str}")
-                # 404 ആണെങ്കിൽ ഈ മോഡൽ പേര് ഈ കീകൾക്ക് ഇല്ലെന്ന് ഉറപ്പാണ്, ഉടൻ അടുത്ത മോഡലിലേക്ക് മാറാം
+                print(f"[Retry] Model: {model_name} | Key {idx} -> {err_str}")
                 if "404" in err_str:
                     break
                 time.sleep(1)
 
-    raise RuntimeError(f"All models and {len(API_KEYS)} API keys failed: {last_err}")
+    raise RuntimeError(f"All models {TEXT_MODELS} and {len(API_KEYS)} API keys failed: {last_err}")
 
 # ==========================================
 # 2. GEMINI TTS + FALLBACK AUDIO (EXACT TIME SYNC)
@@ -125,7 +146,7 @@ def generate_gemini_tts(text, out_wav):
                         return True
             except Exception as e:
                 err_str = str(e)
-                print(f"Gemini TTS ({tts_model}) Key {idx} failed: {err_str}")
+                print(f"[TTS Retry] {tts_model} | Key {idx} -> {err_str}")
                 if "404" in err_str:
                     break
     return False
@@ -372,7 +393,7 @@ def send_telegram_preview(video_path, caption_text):
 # 8. MAIN PIPELINE EXECUTION
 # ==========================================
 async def build_video_from_story(story_text, custom_audio_path=None):
-    print(f"Loaded {len(API_KEYS)} Gemini API keys from synctoon secrets.")
+    print(f"Loaded {len(API_KEYS)} Gemini API keys. Available models: {TEXT_MODELS}")
     print("Stage 1: Deep Scene & Location Analysis via Gemini...")
     scenes = analyze_story_deeply(story_text)
     with open(f"{WORK_DIR}/latest_plan.json", "w", encoding="utf-8") as f:
