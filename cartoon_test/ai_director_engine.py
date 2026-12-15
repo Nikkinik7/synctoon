@@ -138,7 +138,7 @@ def extract_js_code(raw_text):
 
 
 def patch_toon_js_safety(project_dir):
-    """Patch toon.js so unknown expressions or outfits fall back safely instead of throwing TypeError."""
+    """Wrap FACE and OUTFITS in a Proxy inside toon.js so unknown keys never return undefined."""
     for rel in ["toon.js", "web/toon.js"]:
         p = os.path.join(project_dir, rel)
         if not os.path.exists(p):
@@ -146,20 +146,59 @@ def patch_toon_js_safety(project_dir):
         with open(p, "r", encoding="utf-8") as f:
             code = f.read()
 
+        # Replace 'const FACE =' or 'export const FACE =' with a Proxy-wrapped version
         patched = re.sub(
-            r"(function\s+faceFront\s*\([^)]*\)\s*\{)",
-            r"\1\n  if (typeof FACE !== 'undefined' && !FACE[expr]) { expr = FACE.neutral ? 'neutral' : Object.keys(FACE)[0]; }",
-            code
-        )
-        patched = re.sub(
-            r"(function\s+romanFront\s*\([^)]*\)\s*\{)",
-            r"\1\n  opts = opts || {};\n  if (typeof OUTFITS !== 'undefined' && !OUTFITS[outfitKey]) { outfitKey = Object.keys(OUTFITS)[0]; }",
-            patched
+            r"\b(export\s+)?(const|let|var)\s+FACE\s*=\s*\{",
+            r"\1\2 FACE = new Proxy({",
+            code,
+            count=1
         )
         if patched != code:
+            # Find matching closing brace of FACE object and attach Proxy handler
+            idx = patched.find("FACE = new Proxy({")
+            brace_start = patched.find("{", idx)
+            depth = 0
+            end_pos = -1
+            for i in range(brace_start, len(patched)):
+                if patched[i] == "{":
+                    depth += 1
+                elif patched[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end_pos = i
+                        break
+            if end_pos != -1:
+                handler = ", { get(t, k) { if (typeof k === 'symbol') return t[k]; return (k in t && t[k]) ? t[k] : (t.neutral || Object.values(t)[0]); } })"
+                patched = patched[:end_pos + 1] + handler + patched[end_pos + 1:]
+
+        # Also wrap OUTFITS in a Proxy if present
+        patched2 = re.sub(
+            r"\b(export\s+)?(const|let|var)\s+OUTFITS\s*=\s*\{",
+            r"\1\2 OUTFITS = new Proxy({",
+            patched,
+            count=1
+        )
+        if patched2 != patched:
+            idx = patched2.find("OUTFITS = new Proxy({")
+            brace_start = patched2.find("{", idx)
+            depth = 0
+            end_pos = -1
+            for i in range(brace_start, len(patched2)):
+                if patched2[i] == "{":
+                    depth += 1
+                elif patched2[i] == "}":
+                    depth -= 1
+                    if depth == 0:
+                        end_pos = i
+                        break
+            if end_pos != -1:
+                handler = ", { get(t, k) { if (typeof k === 'symbol') return t[k]; return (k in t && t[k]) ? t[k] : Object.values(t)[0]; } })"
+                patched2 = patched2[:end_pos + 1] + handler + patched2[end_pos + 1:]
+
+        if patched2 != code:
             with open(p, "w", encoding="utf-8") as f:
-                f.write(patched)
-            print(f"Patched {p} with safe expression & outfit fallbacks.")
+                f.write(patched2)
+            print(f"Successfully wrapped FACE & OUTFITS with safe Proxy in {p}")
 
 
 def inject_safe_math_helpers(js_code):
@@ -313,7 +352,6 @@ def get_total_frames(phrases_json_str, voice_mp3_path):
     except Exception:
         pass
 
-    # Fallback: measure exact audio duration with ffprobe
     try:
         out = subprocess.check_output(
             ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", voice_mp3_path],
@@ -336,7 +374,7 @@ async def build_video_from_story(story_text, custom_audio_path=None):
     abs_project = os.path.abspath(PROJECT_DIR)
     run_cmd(f"bash '{setup_script}' '{abs_project}'")
 
-    # Patch toon.js for safe fallback on unknown expressions/outfits
+    # Patch toon.js with Proxy-based fallback on unknown expressions/outfits
     patch_toon_js_safety(PROJECT_DIR)
 
     # Copy example audio.py as baseline synth/SFX generator
@@ -375,6 +413,11 @@ async def build_video_from_story(story_text, custom_audio_path=None):
         if os.path.exists(os.path.dirname(target)):
             with open(target, "w", encoding="utf-8") as f:
                 f.write(story_js_code)
+
+    # Verify patched toon.js is also valid syntax
+    for toon_p in [os.path.join(PROJECT_DIR, "toon.js"), os.path.join(PROJECT_DIR, "web", "toon.js")]:
+        if os.path.exists(toon_p) and not is_valid_js_file(toon_p):
+            raise RuntimeError(f"Syntax error in {toon_p} after patching!")
 
     # 5. Generate music + SFX stems and mix at 50% (-6 dB)
     if os.path.exists(os.path.join(PROJECT_DIR, "audio.py")):
