@@ -3,8 +3,10 @@ name: Cartoon Test - Full Telegram & YouTube Automation
 on:
   workflow_dispatch:
   schedule:
-    # ഓരോ 5 മിനിറ്റിലും Telegram-ൽ പുതിയ സ്ക്രിപ്റ്റോ Approve ക്ലിക്കോ വന്നോ എന്ന് ചെക്ക് ചെയ്യുന്നു
+    # ഓരോ 5 മിനിറ്റിലും പുതിയ Telegram മെസ്സേജുകൾ ചെക്ക് ചെയ്യുന്നു
     - cron: '*/5 * * * *'
+    # ഓരോ മണിക്കൂറിലും 3 പുതിയ സ്റ്റോറി ഐഡിയകൾ Telegram-ലേക്ക് അയക്കുന്നു
+    - cron: '0 * * * *'
 
 permissions:
   contents: write
@@ -32,6 +34,20 @@ jobs:
           pip install --upgrade pip
           pip install pillow edge-tts requests
 
+      - name: Send Hourly Story Ideas (Only on Hourly Trigger)
+        if: github.event.schedule == '0 * * * *'
+        env:
+          GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
+          GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
+          GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
+          GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
+          GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
+          GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
+          CARTOON_BOT_TOKEN: ${{ secrets.CARTOON_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python cartoon_test/telegram_controller.py hourly
+
       - name: Process Telegram Messages & Build Video
         env:
           GEMINI_API_KEY_1: ${{ secrets.GEMINI_API_KEY_1 }}
@@ -40,7 +56,7 @@ jobs:
           GEMINI_API_KEY_4: ${{ secrets.GEMINI_API_KEY_4 }}
           GEMINI_API_KEY_5: ${{ secrets.GEMINI_API_KEY_5 }}
           GEMINI_API_KEYS: ${{ secrets.GEMINI_API_KEYS }}
-          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          CARTOON_BOT_TOKEN: ${{ secrets.CARTOON_BOT_TOKEN }}
           TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
           YOUTUBE_CLIENT_ID: ${{ secrets.YOUTUBE_CLIENT_ID }}
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
