@@ -41,31 +41,37 @@ def call_gemini_text(prompt, expect_json=False):
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY found in environment!")
 
-    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
     errors = []
-    for model in models:
-        for idx, key in enumerate(keys, 1):
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-            payload = {
-                "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.7}
-            }
-            if expect_json:
-                payload["generationConfig"]["responseMimeType"] = "application/json"
-            try:
-                r = requests.post(url, json=payload, timeout=90)
-                if r.status_code == 200:
-                    data = r.json()
-                    return data["candidates"][0]["content"]["parts"][0]["text"]
-                err_msg = f"{model} [Key#{idx}] ({r.status_code}): {r.text[:200]}"
-                print("Gemini attempt failed:", err_msg)
-                errors.append(err_msg)
-                if r.status_code == 429:
-                    time.sleep(4)
-            except Exception as e:
-                err_msg = f"{model} [Key#{idx}] EXC: {e}"
-                print("Gemini exception:", err_msg)
-                errors.append(err_msg)
+
+    for attempt in range(2):
+        for model in models:
+            for idx, key in enumerate(keys, 1):
+                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+                payload = {
+                    "contents": [{"parts": [{"text": prompt}]}],
+                    "generationConfig": {"temperature": 0.7}
+                }
+                if expect_json:
+                    payload["generationConfig"]["responseMimeType"] = "application/json"
+                try:
+                    r = requests.post(url, json=payload, timeout=180)
+                    if r.status_code == 200:
+                        data = r.json()
+                        return data["candidates"][0]["content"]["parts"][0]["text"]
+                    err_msg = f"{model} [Key#{idx}] ({r.status_code}): {r.text[:180]}"
+                    print("Gemini attempt failed:", err_msg)
+                    errors.append(err_msg)
+                    if r.status_code in (429, 503):
+                        time.sleep(6)
+                except Exception as e:
+                    err_msg = f"{model} [Key#{idx}] EXC: {e}"
+                    print("Gemini exception:", err_msg)
+                    errors.append(err_msg)
+        if attempt == 0:
+            print("Retrying Gemini models after 10s cooldown...")
+            time.sleep(10)
+
     raise RuntimeError("All Gemini API calls failed:\n" + "\n".join(errors[-4:]))
 
 
@@ -207,25 +213,18 @@ export function dofAt(f) {
 
 def generate_story_js(story_text, phrases_json_str):
     example_story_path = os.path.join(KIT_DIR, "example", "soldier", "story.js")
-    example_roman_path = os.path.join(KIT_DIR, "engine", "roman.js")
-    example_motion_path = os.path.join(KIT_DIR, "engine", "motion.js")
-
     with open(example_story_path, "r", encoding="utf-8") as f:
         example_story_js = f.read()
-    with open(example_roman_path, "r", encoding="utf-8") as f:
-        roman_js_head = f.read()[:4500]
-    with open(example_motion_path, "r", encoding="utf-8") as f:
-        motion_js_head = f.read()[:3000]
 
     prompt = f"""
 You are an expert 3D/2D Toon Animation Director using a Three.js + Canvas card engine (`story.js`).
-Study the exact structure, imports, exports, and helper calls in the working reference `story.js` below, and write a complete replacement `story.js` that visually illustrates the Malayalam story below!
+Write a complete, clean replacement `story.js` that visually illustrates the Malayalam story below, following the exact ES module imports, exports, and helper signatures of the reference `story.js`.
 
 ### RULES:
-1. Preserve the exact same ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) used in the reference `story.js`.
-2. Build clear 3D props from primitives/textures representing the key objects in the Malayalam story, placed behind or beside the characters (`z <= -1.2`) so the front view (`z > 0`) stays open.
-3. Match shot timing directly to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
-4. Keep characters grounded on the surface (`y` aligned to ground/deck) with valid outfit keys, poses, and expressions from `roman.js`.
+1. Keep exact ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) from the reference `story.js`.
+2. Build clear, colorful 3D props from primitives/textures representing the exact objects in the Malayalam story, placed behind or beside the characters (`z <= -1.2`) so the front view (`z > 0`) stays unobstructed.
+3. Match shot timing to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
+4. Keep characters grounded on the surface (`y` aligned to ground/deck) with valid outfit keys, poses, and expressions from the reference.
 5. Return ONLY valid JavaScript code for `story.js`.
 
 ### MALAYALAM STORY SCRIPT:
@@ -234,13 +233,7 @@ Study the exact structure, imports, exports, and helper calls in the working ref
 ### TIMING DATA (`phrases.json`):
 {phrases_json_str}
 
-### REFERENCE `roman.js`:
-{roman_js_head}
-
-### REFERENCE `motion.js`:
-{motion_js_head}
-
-### WORKING REFERENCE `example/soldier/story.js`:
+### REFERENCE `example/soldier/story.js`:
 {example_story_js}
 """
     raw = call_gemini_text(prompt, expect_json=False)
