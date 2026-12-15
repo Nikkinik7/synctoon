@@ -29,7 +29,7 @@ jobs:
       - name: Install Python Libraries
         run: |
           pip install --upgrade pip
-          pip install pillow edge-tts
+          pip install pillow edge-tts requests
 
       - name: Run AI Director Engine
         env:
