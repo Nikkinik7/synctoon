@@ -4,12 +4,11 @@ import json
 import asyncio
 import requests
 
-# ai_director_engine ഇംപോർട്ട് ചെയ്യുന്നു
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from ai_director_engine import call_gemini_text, build_video_from_story, WORK_DIR, OUTPUT_VIDEO
 from youtube_uploader import upload_video_to_youtube
 
-BOT_TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
+BOT_TOKEN = os.environ.get("CARTOON_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 TG_BASE = "".join(["ht", "tps://", "api.telegram.org/bot", BOT_TOKEN])
 TG_FILE_BASE = "".join(["ht", "tps://", "api.telegram.org/file/bot", BOT_TOKEN])
@@ -46,8 +45,8 @@ Return ONLY valid JSON:
 
     msg = "💡 പുതിയ 3 കാർട്ടൂൺ സ്റ്റോറി ഐഡിയകൾ തയ്യാറായി:\n\n"
     for i, item in enumerate(ideas, 1):
-        msg += f"{i}️⃣ **{item['title']}**\n{item['summary']}\n\n"
-    msg += "👉 ഏതെങ്കിലും ഒന്ന് തിരഞ്ഞെടുക്കാൻ `1`, `2`, അല്ലെങ്കിൽ `3` എന്ന് അയക്കുക. അല്ലെങ്കിൽ നിങ്ങളുടെ സ്വന്തം മലയാളം സ്ക്രിപ്റ്റ് നേരിട്ട് അയക്കുക!"
+        msg += f"{i}️⃣ {item['title']}\n{item['summary']}\n\n"
+    msg += "👉 ഏതെങ്കിലും ഒന്ന് തിരഞ്ഞെടുക്കാൻ 1, 2, അല്ലെങ്കിൽ 3 എന്ന് അയക്കുക. അല്ലെങ്കിൽ നിങ്ങളുടെ സ്വന്തം മലയാളം സ്ക്രിപ്റ്റ് നേരിട്ട് അയക്കുക!"
     send_tg_message(msg)
 
 def expand_idea_to_script(idea_obj):
@@ -82,6 +81,10 @@ def download_telegram_file(file_id, save_path):
     return save_path
 
 async def process_telegram_updates():
+    if not BOT_TOKEN or not CHAT_ID:
+        print("CARTOON_BOT_TOKEN or TELEGRAM_CHAT_ID missing!")
+        return
+
     state = load_state()
     offset = state.get("last_update_id", 0) + 1
     resp = requests.get(f"{TG_BASE}/getUpdates", params={"offset": offset, "timeout": 10}, timeout=20).json()
@@ -95,7 +98,6 @@ async def process_telegram_updates():
         state["last_update_id"] = upd["update_id"]
         save_state(state)
 
-        # 1. Inline Button Clicks (Approve / Modify)
         if "callback_query" in upd:
             cb = upd["callback_query"]
             cb_id = cb["id"]
@@ -120,16 +122,14 @@ async def process_telegram_updates():
 
             elif data == "modify_req":
                 answer_callback(cb_id, "മാറ്റങ്ങൾ ടൈപ്പ് ചെയ്ത് അയക്കുക")
-                send_tg_message("✏️ എന്തൊക്കെ മാറ്റങ്ങളാണ് വേണ്ടതെന്ന് `Modify: ...` എന്ന് തുടങ്ങി ടൈപ്പ് ചെയ്ത് അയക്കുക.\n(ഉദാ: `Modify: അമ്മയ്ക്ക് പച്ച സാരി നൽകുക, അവസാനം മഴ പെയ്യിക്കുക`)")
+                send_tg_message("✏️ എന്തൊക്കെ മാറ്റങ്ങളാണ് വേണ്ടതെന്ന് Modify: ... എന്ന് തുടങ്ങി ടൈപ്പ് ചെയ്ത് അയക്കുക.\n(ഉദാ: Modify: അമ്മയ്ക്ക് പച്ച സാരി നൽകുക, അവസാനം മഴ പെയ്യിക്കുക)")
             continue
 
-        # 2. Text / Audio Messages
         msg = upd.get("message", {})
         sender_id = str(msg.get("chat", {}).get("id", ""))
         if sender_id != CHAT_ID:
             continue
 
-        # A. കസ്റ്റം ഓഡിയോ ഫയൽ അയച്ചാൽ (MP3 / Voice)
         audio_obj = msg.get("audio") or msg.get("voice")
         if audio_obj:
             if not state.get("current_story"):
@@ -145,22 +145,20 @@ async def process_telegram_updates():
         if not text:
             continue
 
-        # B. 1, 2, 3 ഐഡിയ സെലക്ഷൻ
         if text in ["1", "2", "3"]:
             idx = int(text) - 1
             ideas = state.get("ideas", [])
             if idx < len(ideas):
                 chosen = ideas[idx]
-                send_tg_message(f"⏳ `{chosen['title']}` എന്നതിന്റെ പൂർണ്ണ സ്ക്രിപ്റ്റും വീഡിയോയും തയ്യാറാക്കുന്നു...")
+                send_tg_message(f"⏳ {chosen['title']} എന്നതിന്റെ പൂർണ്ണ സ്ക്രിപ്റ്റും വീഡിയോയും തയ്യാറാക്കുന്നു...")
                 full_script = expand_idea_to_script(chosen)
                 state["current_story"] = full_script
                 state["current_title"] = f"{chosen['title']} | @Kuttettan #Shorts"
                 save_state(state)
                 await build_video_from_story(full_script)
             else:
-                send_tg_message("⚠️ നിലവിൽ സേവ് ചെയ്ത ഐഡിയകൾ ഇല്ല. `/ideas` എന്ന് അയക്കുക.")
+                send_tg_message("⚠️ നിലവിൽ സേവ് ചെയ്ത ഐഡിയകൾ ഇല്ല. /ideas എന്ന് അയക്കുക.")
 
-        # C. Modify കമാൻഡ്
         elif text.lower().startswith("modify:"):
             if not state.get("current_story"):
                 send_tg_message("⚠️ മാറ്റം വരുത്താൻ നിലവിൽ സ്ക്രിപ്റ്റ് ഒന്നുമില്ല.")
@@ -172,11 +170,9 @@ async def process_telegram_updates():
             save_state(state)
             await build_video_from_story(updated_story)
 
-        # D. പുതിയ ഐഡിയകൾ ആവശ്യപ്പെടാൻ (/ideas)
-        elif text.lower() in ["/ideas", "ideas"]:
+        elif text.lower() in ["/ideas", "ideas", "/start"]:
             send_hourly_ideas()
 
-        # E. നേരിട്ട് പുതിയ മലയാളം സ്ക്രിപ്റ്റ് അയച്ചാൽ
         elif len(text) > 25 and not text.startswith("/"):
             send_tg_message("🎬 നിങ്ങളുടെ സ്ക്രിപ്റ്റ് ലഭിച്ചു! സീനുകൾ അനലൈസ് ചെയ്ത് വീഡിയോ നിർമ്മിക്കുന്നു (1-2 മിനിറ്റ്)...")
             state["current_story"] = text
