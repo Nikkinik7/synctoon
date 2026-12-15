@@ -71,6 +71,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add cartoon_test/work/bot_state.json cartoon_test/preview_output.mp4 || true
+          git pull --rebase || true
+          git add cartoon_test/bot_state.json cartoon_test/preview_output.mp4 || true
           git commit -m "Update cartoon bot state and preview" || echo "No changes to commit"
           git push || echo "Nothing to push"
