@@ -116,6 +116,34 @@ def extract_js_code(raw_text):
     return raw_text.strip()
 
 
+def inject_safe_math_helpers(js_code):
+    """Ensure common math/easing helpers exist so ReferenceError never occurs."""
+    lines = js_code.splitlines()
+    last_import_idx = -1
+    for i, line in enumerate(lines):
+        if line.strip().startswith("import "):
+            last_import_idx = i
+
+    helpers = []
+    if not re.search(r"\b(function\s+clamp|const\s+clamp|let\s+clamp|clamp\s*[,}])\b", js_code):
+        helpers.append("const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));")
+    if not re.search(r"\b(function\s+lerp|const\s+lerp|let\s+lerp|lerp\s*[,}])\b", js_code):
+        helpers.append("const lerp = (a, b, t) => a + (b - a) * t;")
+    if not re.search(r"\b(function\s+smooth|const\s+smooth|let\s+smooth|smooth\s*[,}])\b", js_code):
+        helpers.append("const smooth = (t) => { const x = Math.max(0, Math.min(1, t)); return x * x * (3 - 2 * x); };")
+    if not re.search(r"\b(function\s+smoother|const\s+smoother|let\s+smoother|smoother\s*[,}])\b", js_code):
+        helpers.append("const smoother = (t) => { const x = Math.max(0, Math.min(1, t)); return x * x * x * (x * (x * 6 - 15) + 10); };")
+
+    if not helpers:
+        return js_code
+
+    inject_block = "\n// Auto-injected safe math helpers\n" + "\n".join(helpers) + "\n"
+    if last_import_idx >= 0:
+        lines.insert(last_import_idx + 1, inject_block)
+        return "\n".join(lines)
+    return inject_block + "\n" + js_code
+
+
 def generate_story_js(story_text, phrases_json_str):
     example_story_path = os.path.join(KIT_DIR, "example", "soldier", "story.js")
     example_roman_path = os.path.join(KIT_DIR, "engine", "roman.js")
@@ -134,11 +162,12 @@ Study the exact structure, imports, exports, coordinate conventions, and helper 
 
 ### CRITICAL RULES (DO NOT BREAK THE ENGINE):
 1. Preserve the exact same ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) used in the reference `story.js`.
-2. Illustrate the Malayalam story literally with clear 3D props built from primitives/textures (e.g., mango tree with yellow/green mangoes, coconut bunch, wooden house, rain, paper boat, school bag, letters, food, village path) so every key object mentioned in the story is clearly visible on screen!
-3. Match shot timing directly to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
-4. Keep characters properly grounded on the ground/deck (`y` aligned to surface), facing the camera or each other, with valid outfit keys, poses, and expressions from `roman.js`.
-5. Keep cameras clear of walls/trees (`d` around 3.2 to 7.0 m, never blocked by foreground objects) with smooth `camFromKeys` movement so no shot is static.
-6. Return ONLY valid JavaScript code for `story.js` (no markdown explanation outside code).
+2. Define or import every helper function you call (never call undefined functions like `smooth` without defining them).
+3. Illustrate the Malayalam story literally with clear 3D props built from primitives/textures (e.g., mango tree with yellow/green mangoes, coconut bunch, wooden house, rain, paper boat, school bag, letters, food, village path) so every key object mentioned in the story is clearly visible on screen!
+4. Match shot timing directly to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
+5. Keep characters properly grounded on the ground/deck (`y` aligned to surface), facing the camera or each other, with valid outfit keys, poses, and expressions from `roman.js`.
+6. Keep cameras clear of walls/trees (`d` around 3.2 to 7.0 m, never blocked by foreground objects) with smooth `camFromKeys` movement so no shot is static.
+7. Return ONLY valid JavaScript code for `story.js` (no markdown explanation outside code).
 
 ### MALAYALAM STORY SCRIPT:
 {story_text}
@@ -156,7 +185,8 @@ Study the exact structure, imports, exports, coordinate conventions, and helper 
 {example_story_js}
 """
     raw = call_gemini_text(prompt, expect_json=False)
-    return extract_js_code(raw)
+    code = extract_js_code(raw)
+    return inject_safe_math_helpers(code)
 
 
 async def build_video_from_story(story_text, custom_audio_path=None):
