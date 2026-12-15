@@ -22,16 +22,19 @@ def load_state():
     return {"last_update_id": 0, "ideas": [], "current_story": "", "current_title": ""}
 
 def save_state(state):
+    os.makedirs(os.path.dirname(STATE_FILE), exist_ok=True)
     with open(STATE_FILE, "w", encoding="utf-8") as f:
         json.dump(state, f, ensure_ascii=False, indent=2)
 
-def send_tg_message(text):
-    requests.post(f"{TG_BASE}/sendMessage", data={"chat_id": CHAT_ID, "text": text[:4000]}, timeout=30)
+def send_tg_message(text, target_chat=None):
+    cid = target_chat or CHAT_ID
+    r = requests.post(f"{TG_BASE}/sendMessage", data={"chat_id": cid, "text": text[:4000]}, timeout=30)
+    print(f"SendMessage status: {r.status_code} -> {r.text}")
 
 def answer_callback(callback_id, text=""):
     requests.post(f"{TG_BASE}/answerCallbackQuery", data={"callback_query_id": callback_id, "text": text}, timeout=15)
 
-def send_hourly_ideas():
+def send_hourly_ideas(target_chat=None):
     state = load_state()
     prompt = """
 Generate 3 short, emotional, nostalgic, or moral Malayalam story ideas (each 2 sentences) suitable for a 45-second 2D animated YouTube Short.
@@ -47,7 +50,7 @@ Return ONLY valid JSON:
     for i, item in enumerate(ideas, 1):
         msg += f"{i}️⃣ {item['title']}\n{item['summary']}\n\n"
     msg += "👉 ഏതെങ്കിലും ഒന്ന് തിരഞ്ഞെടുക്കാൻ 1, 2, അല്ലെങ്കിൽ 3 എന്ന് അയക്കുക. അല്ലെങ്കിൽ നിങ്ങളുടെ സ്വന്തം മലയാളം സ്ക്രിപ്റ്റ് നേരിട്ട് അയക്കുക!"
-    send_tg_message(msg)
+    send_tg_message(msg, target_chat=target_chat)
 
 def expand_idea_to_script(idea_obj):
     prompt = f"""
@@ -85,9 +88,15 @@ async def process_telegram_updates():
         print("CARTOON_BOT_TOKEN or TELEGRAM_CHAT_ID missing!")
         return
 
+    # 1. ഏത് ബോട്ടാണ് കണക്ട് ആയിരിക്കുന്നതെന്ന് പരിശോധിക്കുന്നു & Webhook ഉണ്ടെങ്കിൽ നീക്കുന്നു
+    me = requests.get(f"{TG_BASE}/getMe", timeout=15).json()
+    print("Connected Bot Info:", me)
+    requests.get(f"{TG_BASE}/deleteWebhook", timeout=15)
+
     state = load_state()
     offset = state.get("last_update_id", 0) + 1
     resp = requests.get(f"{TG_BASE}/getUpdates", params={"offset": offset, "timeout": 10}, timeout=20).json()
+    print("Telegram getUpdates response:", resp)
 
     updates = resp.get("result", [])
     if not updates:
@@ -104,6 +113,7 @@ async def process_telegram_updates():
             data = cb.get("data", "")
             sender_id = str(cb["from"]["id"])
             if sender_id != CHAT_ID:
+                print(f"Ignored callback from unauthorized ID: {sender_id} (Expected: {CHAT_ID})")
                 continue
 
             if data == "approve_yt":
@@ -128,6 +138,7 @@ async def process_telegram_updates():
         msg = upd.get("message", {})
         sender_id = str(msg.get("chat", {}).get("id", ""))
         if sender_id != CHAT_ID:
+            print(f"Ignored message from chat ID: {sender_id} (Expected TELEGRAM_CHAT_ID: {CHAT_ID})")
             continue
 
         audio_obj = msg.get("audio") or msg.get("voice")
