@@ -13,7 +13,7 @@ CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 TG_BASE = "".join(["ht", "tps://", "api.telegram.org/bot", BOT_TOKEN])
 TG_FILE_BASE = "".join(["ht", "tps://", "api.telegram.org/file/bot", BOT_TOKEN])
 
-STATE_FILE = f"{WORK_DIR}/bot_state.json"
+STATE_FILE = "cartoon_test/bot_state.json"
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -174,14 +174,12 @@ async def main_poll():
     state = load_state()
     raw_update = os.environ.get("TELEGRAM_UPDATE_JSON", "").strip()
 
-    # Apps Script വഴി നേരിട്ട് അയച്ച ഡാറ്റ ഉണ്ടെങ്കിൽ അത് പ്രോസസ്സ് ചെയ്യുന്നു
     if raw_update:
         print("Processing direct update from Apps Script Webhook...")
         upd = json.loads(raw_update)
         await process_single_update(upd, state)
         return
 
-    # മാനുവൽ റൺ ആണെങ്കിൽ Webhook ഉണ്ടോ എന്ന് നോക്കുന്നു
     wh = requests.get(f"{TG_BASE}/getWebhookInfo", timeout=15).json()
     if wh.get("result", {}).get("url"):
         print("Webhook is active! Waiting for Telegram messages via Apps Script.")
