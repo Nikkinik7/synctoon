@@ -35,9 +35,10 @@ def load_gemini_keys():
     return keys
 
 API_KEYS = load_gemini_keys()
+GEMINI_BASE = "".join(["ht", "tps://", "generativelanguage.googleapis.com/v1beta/models"])
 
 def discover_available_models(api_key):
-    url = "https://generativelanguage.googleapis.com/v1beta/models?key=" + api_key
+    url = f"{GEMINI_BASE}?key={api_key}"
     try:
         with urllib.request.urlopen(url, timeout=20) as resp:
             data = json.loads(resp.read().decode("utf-8"))
@@ -92,7 +93,7 @@ def call_gemini_text(prompt, expect_json=False):
 
     for model_name in TEXT_MODELS:
         for idx, key in enumerate(API_KEYS, 1):
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model_name}:generateContent?key={key}"
+            url = f"{GEMINI_BASE}/{model_name}:generateContent?key={key}"
             req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=60) as resp:
@@ -129,7 +130,7 @@ def generate_gemini_tts(text, out_wav):
 
     for tts_model in TTS_MODELS:
         for idx, key in enumerate(API_KEYS, 1):
-            url = f"https://generativelanguage.googleapis.com/v1beta/models/{tts_model}:generateContent?key={key}"
+            url = f"{GEMINI_BASE}/{tts_model}:generateContent?key={key}"
             req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"})
             try:
                 with urllib.request.urlopen(req, timeout=45) as resp:
@@ -362,7 +363,7 @@ def draw_ui_overlays(img, text, sub_font, wm_font):
     return Image.alpha_composite(img.convert("RGBA"), overlay).convert("RGB")
 
 # ==========================================
-# 7. TELEGRAM PREVIEW SENDER (USING REQUESTS)
+# 7. TELEGRAM PREVIEW SENDER
 # ==========================================
 def send_telegram_preview(video_path, caption_text):
     bot_token = os.environ.get("TELEGRAM_BOT_TOKEN", "").strip()
@@ -378,7 +379,7 @@ def send_telegram_preview(video_path, caption_text):
         ]
     })
 
-    url = "[https://api.telegram.org/bot](https://api.telegram.org/bot)" + bot_token + "/sendVideo"
+    url = "".join(["ht", "tps://", "api.telegram.org/bot", bot_token, "/sendVideo"])
     with open(video_path, "rb") as vf:
         resp = requests.post(
             url,
