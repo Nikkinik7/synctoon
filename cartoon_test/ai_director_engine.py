@@ -1,6 +1,7 @@
 import os
 import re
 import sys
+import time
 import json
 import shutil
 import asyncio
@@ -40,14 +41,14 @@ def call_gemini_text(prompt, expect_json=False):
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY found in environment!")
 
-    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-flash"]
-    last_err = ""
+    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash"]
+    errors = []
     for model in models:
-        for key in keys:
+        for idx, key in enumerate(keys, 1):
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
             payload = {
                 "contents": [{"parts": [{"text": prompt}]}],
-                "generationConfig": {"temperature": 0.6}
+                "generationConfig": {"temperature": 0.7}
             }
             if expect_json:
                 payload["generationConfig"]["responseMimeType"] = "application/json"
@@ -56,10 +57,16 @@ def call_gemini_text(prompt, expect_json=False):
                 if r.status_code == 200:
                     data = r.json()
                     return data["candidates"][0]["content"]["parts"][0]["text"]
-                last_err = f"{model} ({r.status_code}): {r.text[:250]}"
+                err_msg = f"{model} [Key#{idx}] ({r.status_code}): {r.text[:200]}"
+                print("Gemini attempt failed:", err_msg)
+                errors.append(err_msg)
+                if r.status_code == 429:
+                    time.sleep(4)
             except Exception as e:
-                last_err = str(e)
-    raise RuntimeError(f"All Gemini API calls failed. Last error: {last_err}")
+                err_msg = f"{model} [Key#{idx}] EXC: {e}"
+                print("Gemini exception:", err_msg)
+                errors.append(err_msg)
+    raise RuntimeError("All Gemini API calls failed:\n" + "\n".join(errors[-4:]))
 
 
 def send_tg_message(text):
@@ -153,6 +160,51 @@ def inject_safe_math_helpers(js_code):
     return inject_block + "\n" + js_code
 
 
+def inject_auto_camera_guard(js_code):
+    """Automatically wraps camAt and dofAt so camera never clips inside props or over-zooms in 9:16."""
+    if "export function camAt" in js_code:
+        js_code = js_code.replace("export function camAt", "function _rawCamAt")
+        guard = """
+export function camAt(f) {
+  const c = _rawCamAt(f);
+  if (!c) return c;
+  if (typeof c.d === 'number') {
+    c.d = Math.max(5.8, Math.min(10.5, c.d));
+  }
+  if (typeof c.az === 'number') {
+    c.az = Math.max(-0.42, Math.min(0.42, c.az));
+  }
+  if (typeof c.el === 'number') {
+    c.el = Math.max(0.08, Math.min(0.32, c.el));
+  }
+  if (Array.isArray(c.target) && c.target.length === 3) {
+    c.target = [
+      Math.max(-2.0, Math.min(2.0, c.target[0])),
+      Math.max(0.85, Math.min(1.55, c.target[1])),
+      Math.max(-1.5, Math.min(1.5, c.target[2]))
+    ];
+  }
+  return c;
+}
+"""
+        js_code += "\n" + guard
+
+    if "export function dofAt" in js_code:
+        js_code = js_code.replace("export function dofAt", "function _rawDofAt")
+        dof_guard = """
+export function dofAt(f) {
+  const d = _rawDofAt(f);
+  if (d && typeof d.cInf === 'number') {
+    d.cInf = Math.min(3.5, d.cInf);
+  }
+  return d;
+}
+"""
+        js_code += "\n" + dof_guard
+
+    return js_code
+
+
 def generate_story_js(story_text, phrases_json_str):
     example_story_path = os.path.join(KIT_DIR, "example", "soldier", "story.js")
     example_roman_path = os.path.join(KIT_DIR, "engine", "roman.js")
@@ -166,24 +218,15 @@ def generate_story_js(story_text, phrases_json_str):
         motion_js_head = f.read()[:3000]
 
     prompt = f"""
-You are an expert 3D/2D Toon Animation Director using a Three.js + Canvas card engine (`story.js`) rendering in **9:16 vertical portrait (1080x1920)**.
-Study the exact structure, imports, exports, coordinate conventions, and helper calls in the working reference `story.js` below, and write a complete, bug-free replacement `story.js` that visually illustrates the Malayalam story below!
+You are an expert 3D/2D Toon Animation Director using a Three.js + Canvas card engine (`story.js`).
+Study the exact structure, imports, exports, and helper calls in the working reference `story.js` below, and write a complete replacement `story.js` that visually illustrates the Malayalam story below!
 
-### CRITICAL CAMERA, FRAMING & STAGING RULES (MUST OBEY):
-1. **NEVER ZOOM TOO CLOSE OR HIT OBJECTS:**
-   - This is a narrow 9:16 vertical frame! In `camAt` / `camFromKeys`, the camera distance `d` MUST ALWAYS be between **`6.0` and `10.5` meters** (use `7.5` to `9.5` for wide/two-shot framing, and never less than `5.5` even for close-ups so full characters and props stay clearly visible without extreme zoom).
-   - Keep camera yaw (`az` / angle) within **`-0.35` to `+0.35` radians** (front-facing semi-circle) and camera height/pitch (`el`) gentle (`0.12` to `0.28` radians) looking at `target: [x, 1.15, z]`.
-   - **CLEAR CAMERA CORRIDOR:** Place ALL actors near `z = -0.5` to `+0.5` (with `x` spread nicely between `-1.4` and `+1.4`). Place ALL background scenery, trees, pillars, houses, and walls **BEHIND** the actors (`z <= -2.0`). **NEVER** place any pillar, tree, wall, or prop at `z > 0.8` or between the camera and the actors, so the camera NEVER clips inside a tree or pillar!
-2. **SHARP, CLEAR VISUALS (LOW BLUR):**
-   - In `dofAt(f)`, keep `cInf` very subtle (`0` to `3.5` max) so the background scenery and story props remain crisp and readable rather than heavily blurred.
-3. **LITERAL STORY PROPS & VISUAL STORYTELLING:**
-   - Build clear, colorful 3D props from primitives/textures representing the exact objects in the Malayalam story (e.g., mango tree with bright yellow/orange mangoes, house, glass/cup on a table, boat on river, rain drops, bag, letters, food) positioned clearly beside or behind the characters (`z = -1.5` to `-3.5`, `x = -1.8` to `+1.8`) so the viewer immediately sees every story element!
-4. **ENGINE COMPATIBILITY:**
-   - Preserve the exact same ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) used in the reference `story.js`.
-   - Define or import every helper function you call (never redeclare imported names).
-   - Match shot timing directly to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
-   - Keep characters properly grounded on the ground/deck (`y` aligned to surface), facing the camera (`yaw` near `0`) or angled slightly toward each other, with valid outfit keys, poses, and expressions from `roman.js`.
-   - Return ONLY valid JavaScript code for `story.js` (no markdown explanation outside code).
+### RULES:
+1. Preserve the exact same ES module `import` paths and `export` signatures (`SHOTS`, `shotAt`, `camAt`, `dofAt`, `LIGHTS`, `lightFor`, `worldAt`, `actorsAt`, `fxAt`, etc.) used in the reference `story.js`.
+2. Build clear 3D props from primitives/textures representing the key objects in the Malayalam story, placed behind or beside the characters (`z <= -1.2`) so the front view (`z > 0`) stays open.
+3. Match shot timing directly to `phrases.json` below (`endFrame` of the last shot must cover the full `total_frames`).
+4. Keep characters grounded on the surface (`y` aligned to ground/deck) with valid outfit keys, poses, and expressions from `roman.js`.
+5. Return ONLY valid JavaScript code for `story.js`.
 
 ### MALAYALAM STORY SCRIPT:
 {story_text}
@@ -191,18 +234,19 @@ Study the exact structure, imports, exports, coordinate conventions, and helper 
 ### TIMING DATA (`phrases.json`):
 {phrases_json_str}
 
-### REFERENCE `roman.js` (Outfits, Poses, Expressions):
+### REFERENCE `roman.js`:
 {roman_js_head}
 
-### REFERENCE `motion.js` (Camera & Idle helpers):
+### REFERENCE `motion.js`:
 {motion_js_head}
 
-### WORKING REFERENCE `example/soldier/story.js` (Follow this exact API & structure):
+### WORKING REFERENCE `example/soldier/story.js`:
 {example_story_js}
 """
     raw = call_gemini_text(prompt, expect_json=False)
     code = extract_js_code(raw)
-    return inject_safe_math_helpers(code)
+    code = inject_safe_math_helpers(code)
+    return inject_auto_camera_guard(code)
 
 
 async def build_video_from_story(story_text, custom_audio_path=None):
@@ -242,11 +286,10 @@ async def build_video_from_story(story_text, custom_audio_path=None):
     with open(phrases_path, "r", encoding="utf-8") as f:
         phrases_json_str = f.read()
 
-    # 4. Generate custom story.js for this Malayalam story
-    send_tg_message("🎨 3D/2D Toon സീനുകളും ഒബ്ജക്റ്റുകളും ക്യാമറ മൂവ്‌മെന്റുകളും തയ്യാറാക്കുന്നു...")
+    # 4. Generate custom story.js with automatic camera guard
+    send_tg_message("🎨 3D/2D Toon സീനുകളും ഒബ്ജക്റ്റുകളും ഓട്ടോ-ക്യാമറ ഫ്രെയിമിംഗും തയ്യാറാക്കുന്നു...")
     story_js_code = generate_story_js(story_text, phrases_json_str)
 
-    # Write story.js to both root and web/ (depending on where index.html imports it)
     for target in [os.path.join(PROJECT_DIR, "story.js"), os.path.join(PROJECT_DIR, "web", "story.js")]:
         if os.path.exists(os.path.dirname(target)):
             with open(target, "w", encoding="utf-8") as f:
