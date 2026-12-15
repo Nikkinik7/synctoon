@@ -13,16 +13,17 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Unzip cartoon-short-kit.zip
+      - name: Unzip Claude 2D Animation Skills
         run: |
           cd cartoon_test
-          unzip -o cartoon-short-kit.zip
-          rm -f cartoon-short-kit.zip
+          rm -rf cartoon-short-kit active_short
+          unzip -o claude-animation-skills-main.zip
+          rm -f claude-animation-skills-main.zip
 
       - name: Commit Extracted Files
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git add cartoon_test/
-          git commit -m "Extract cartoon-short-kit files"
+          git commit -m "Extract claude-animation-skills-main"
           git push
