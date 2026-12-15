@@ -26,15 +26,22 @@ jobs:
         with:
           python-version: '3.11'
 
-      - name: Install FFmpeg and Malayalam Fonts
+      - name: Set up Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+
+      - name: Install FFmpeg, Fonts & Chromium Dependencies
         run: |
           sudo apt-get update
-          sudo apt-get install -y ffmpeg fonts-noto-core
+          sudo apt-get install -y ffmpeg fonts-noto-core libnss3 libatk1.0-0 libatk-bridge2.0-0 libcups2 libdrm2 libxkbcommon0 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libasound2
 
-      - name: Install Python Libraries
+      - name: Install Python & Playwright Libraries
         run: |
           pip install --upgrade pip
-          pip install pillow edge-tts requests
+          pip install pillow numpy edge-tts requests
+          npm install -g playwright
+          npx playwright install chromium
 
       - name: Send Hourly Story Ideas
         if: github.event.schedule == '0 * * * *'
