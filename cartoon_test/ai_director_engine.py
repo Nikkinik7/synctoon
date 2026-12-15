@@ -168,7 +168,6 @@ def extract_html_code(raw_text):
 
 
 def load_skill_reference(style):
-    """Load exact SKILL.md and template/character code for the chosen style."""
     skill_folder = os.path.join(SKILLS_DIR, "skills", style)
     if not os.path.exists(skill_folder):
         skill_folder = os.path.join(SKILLS_DIR, "skills", "kurzgesagt")
@@ -179,7 +178,6 @@ def load_skill_reference(style):
         with open(skill_md, "r", encoding="utf-8") as f:
             ref_text += f"### {style} SKILL.md:\n" + f.read()[:4500] + "\n\n"
 
-    # For stick-figure, include chars.js and env.js snippets so stickman characters look authentic
     if style == "stick-figure":
         for sub in ["engine/template/web/chars.js", "engine/template/web/env.js"]:
             p = os.path.join(skill_folder, sub)
@@ -252,6 +250,12 @@ Create a complete, self-contained single-file `index.html` (1080x1920 vertical 9
 
 
 def build_render_script(project_dir):
+    # Symlink global node_modules into project_dir so Node ESM finds 'playwright'
+    global_nm = subprocess.check_output(["npm", "root", "-g"], text=True).strip()
+    local_nm = os.path.join(project_dir, "node_modules")
+    if not os.path.exists(local_nm):
+        os.symlink(global_nm, local_nm)
+
     render_mjs = """
 import { chromium } from 'playwright';
 import http from 'http';
