@@ -17,8 +17,11 @@ STATE_FILE = "cartoon_test/bot_state.json"
 
 def load_state():
     if os.path.exists(STATE_FILE):
-        with open(STATE_FILE, "r", encoding="utf-8") as f:
-            return json.load(f)
+        try:
+            with open(STATE_FILE, "r", encoding="utf-8") as f:
+                return json.load(f)
+        except Exception:
+            pass
     return {"last_update_id": 0, "ideas": [], "current_story": "", "current_title": ""}
 
 def save_state(state):
@@ -34,15 +37,18 @@ def send_tg_message(text, target_chat=None):
 def answer_callback(callback_id, text=""):
     requests.post(f"{TG_BASE}/answerCallbackQuery", data={"callback_query_id": callback_id, "text": text}, timeout=15)
 
-def send_hourly_ideas(target_chat=None):
-    state = load_state()
+def generate_three_ideas():
     prompt = """
 Generate 3 short, emotional, nostalgic, or moral Malayalam story ideas (each 2 sentences) suitable for a 45-second 2D animated YouTube Short.
 Return ONLY valid JSON:
 {"ideas": [{"title": "Malayalam & English SEO Title", "summary": "2-sentence Malayalam idea"}, ...]}
 """
     raw = call_gemini_text(prompt, expect_json=True)
-    ideas = json.loads(raw)["ideas"][:3]
+    return json.loads(raw)["ideas"][:3]
+
+def send_hourly_ideas(target_chat=None):
+    state = load_state()
+    ideas = generate_three_ideas()
     state["ideas"] = ideas
     save_state(state)
 
@@ -134,16 +140,18 @@ async def process_single_update(upd, state):
     if text in ["1", "2", "3"]:
         idx = int(text) - 1
         ideas = state.get("ideas", [])
-        if idx < len(ideas):
-            chosen = ideas[idx]
-            send_tg_message(f"⏳ '{chosen['title']}' എന്നതിന്റെ പൂർണ്ണ സ്ക്രിപ്റ്റും വീഡിയോയും തയ്യാറാക്കുന്നു (1-2 മിനിറ്റ്)...")
-            full_script = expand_idea_to_script(chosen)
-            state["current_story"] = full_script
-            state["current_title"] = f"{chosen['title']} | @Kuttettan #Shorts"
-            save_state(state)
-            await build_video_from_story(full_script)
-        else:
-            send_tg_message("⚠️ നിലവിൽ സേവ് ചെയ്ത ഐഡിയകൾ ഇല്ല. /ideas എന്ന് അയക്കുക.")
+        # bot_state.json സേവ് ആയിട്ടില്ലെങ്കിൽ പോലും ഉടൻ പുതിയ ഐഡിയകൾ എടുത്ത് മുന്നോട്ട് പോകും
+        if idx >= len(ideas):
+            ideas = generate_three_ideas()
+            state["ideas"] = ideas
+
+        chosen = ideas[idx]
+        send_tg_message(f"⏳ '{chosen['title']}' എന്നതിന്റെ പൂർണ്ണ സ്ക്രിപ്റ്റും വീഡിയോയും തയ്യാറാക്കുന്നു (1-2 മിനിറ്റ്)...")
+        full_script = expand_idea_to_script(chosen)
+        state["current_story"] = full_script
+        state["current_title"] = f"{chosen['title']} | @Kuttettan #Shorts"
+        save_state(state)
+        await build_video_from_story(full_script)
 
     elif text.lower().startswith("modify:"):
         if not state.get("current_story"):
@@ -171,7 +179,6 @@ async def main_poll():
         print("CARTOON_BOT_TOKEN or TELEGRAM_CHAT_ID missing!")
         return
 
-    # നിലവിലുള്ള Webhook URL സേവ് ചെയ്തു വെച്ച ശേഷം താൽക്കാലികമായി നീക്കം ചെയ്യുന്നു
     wh_info = requests.get(f"{TG_BASE}/getWebhookInfo", timeout=15).json()
     saved_wh = wh_info.get("result", {}).get("url", "")
     if saved_wh:
@@ -187,7 +194,6 @@ async def main_poll():
         if not updates:
             return
 
-        # ഏറ്റവും പുതിയ മെസ്സേജ് മാത്രം പ്രോസസ്സ് ചെയ്യുന്നു (പഴയ ഡ്യൂപ്ലിക്കേറ്റുകൾ സ്കിപ്പ് ചെയ്യുന്നു)
         for upd in updates:
             state["last_update_id"] = upd["update_id"]
         save_state(state)
@@ -195,7 +201,6 @@ async def main_poll():
         latest_upd = updates[-1]
         await process_single_update(latest_upd, state)
     finally:
-        # പണി കഴിഞ്ഞാലുടൻ Webhook തിരികെ ആക്ടീവ് ആക്കുന്നു
         if saved_wh:
             requests.get(f"{TG_BASE}/setWebhook", params={"url": saved_wh, "drop_pending_updates": "true"}, timeout=15)
 
