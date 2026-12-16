@@ -19,6 +19,7 @@ CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 TG_BASE = "https://api.telegram.org/bot" + BOT_TOKEN
 
 RICKS_DIR = os.environ.get("RICKS_DIR", "cartoon_test/ricks-clips")
+SKILLS_DIR = os.environ.get("SKILLS_DIR", "cartoon_test/claude-animation-skills-main")
 CODE_DIR = os.path.join(RICKS_DIR, "code")
 STORY_ID = "03_malayalam_short"                       # the folder the engine renders
 STORY_DIR = os.path.join(CODE_DIR, "src", "videos", STORY_ID)
@@ -836,7 +837,109 @@ def render_2d_video(story_text, scenes_timing, voice_wav, total_dur, style, test
 # ----------------------------------------------------------------------------
 # PIPELINE
 # ----------------------------------------------------------------------------
-SUPPORTED_RENDERERS = ("ricks-clips", "kerala-puppet")
+# ----------------------------------------------------------------------------
+# QUICK ANIMATION SKILLS (claude-animation-skills-main): spec.json -> build.py -> mp4
+# ----------------------------------------------------------------------------
+QUICK_SKILLS = ("graph", "map-route", "breakdown", "minimalistic-graphics",
+                "low-poly", "minecraft", "kurzgesagt", "dan-koe")
+
+
+def skill_dir_for(style):
+    return os.path.join(SKILLS_DIR, "skills", style)
+
+
+def ensure_quick_kit():
+    """GSAP (cdnjs) and three.js (npm) are fetched by the skills' own setup.sh, once."""
+    kit = os.path.join(SKILLS_DIR, "kit")
+    gsap = os.path.join(kit, "vendor", "gsap.min.js")
+    three = os.path.join(kit, "node_modules", "three")
+    if not (os.path.exists(gsap) and os.path.exists(three)):
+        tg_send("📦 ആനിമേഷൻ സ്കിൽ കിറ്റ് ഇൻസ്റ്റാൾ ചെയ്യുന്നു (ആദ്യതവണ മാത്രം, കുറച്ചു സമയമെടുക്കും)...")
+        run_ok(f'bash "{os.path.join(kit, "setup.sh")}"', timeout=1800)
+
+
+def build_quick_spec(style, story_text, feedback=""):
+    sd = skill_dir_for(style)
+    skill_md = read_text(os.path.join(sd, "SKILL.md"))
+    build_py = read_text(os.path.join(sd, "build.py"))
+    prompt = f"""You are writing the spec JSON for the animation skill `{style}`, used for a Malayalam YouTube Short.
+Follow SKILL.md and build.py exactly.
+
+RULES:
+- Return ONLY one JSON object: the spec. Use only the keys listed in DEFAULTS in build.py. Do not add 'out' or 'template'.
+- Every caption, label or text must use Latin letters. The skill's fonts cannot draw Malayalam script. Write short Manglish (Malayalam in Latin letters) or short English that tells the story.
+- Respect every length and count limit in check() in build.py.
+- Use the story below for the content. Never invent real statistics; numbers should be illustrative.
+- Do not ask questions. Just produce the spec.
+{("PREVIOUS ATTEMPT FAILED. Fix this error and return the full spec:\n" + feedback) if feedback else ""}
+
+=== SKILL.md ===
+{skill_md}
+
+=== build.py ===
+{build_py}
+
+=== STORY (Malayalam) ===
+{story_text}
+"""
+    raw = gemini_text(prompt, json_mode=True)
+    spec = json.loads(raw, strict=False)
+    if isinstance(spec, list) and spec and isinstance(spec[0], dict):
+        spec = spec[0]
+    if not isinstance(spec, dict):
+        raise RuntimeError("Gemini did not return a JSON object for the spec")
+    return spec
+
+
+def mux_quick_video(video, voice_wav, out):
+    """The skill's animation has its own length; pad the last frame to the voice, then add the voice."""
+    vid_dur = float(subprocess.check_output(
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "csv=p=0", video], text=True).strip())
+    voice_dur = get_audio_duration(voice_wav)
+    pad = max(0.0, voice_dur - vid_dur)
+    vf = f"tpad=stop_mode=clone:stop_duration={pad:.3f}" if pad > 0.05 else "null"
+    run_ok(f'ffmpeg -y -i "{video}" -i "{voice_wav}" -filter_complex "[0:v]{vf}[v]" '
+           f'-map "[v]" -map 1:a:0 -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{out}"')
+
+
+def render_quick_skill(story_text, style, voice_wav, voice_end):
+    ensure_quick_kit()
+    sd = skill_dir_for(style)
+    build_py = os.path.join(sd, "build.py")
+    if not os.path.exists(build_py):
+        raise RuntimeError(f"skill '{style}' not found at {sd}")
+    work = os.path.abspath(os.path.join(WORK_DIR, "quick", style))
+    shutil.rmtree(work, ignore_errors=True)
+    os.makedirs(work, exist_ok=True)
+    spec_path = os.path.join(work, "story.json")
+    anim_mp4 = os.path.join(work, "story.mp4")
+
+    feedback = ""
+    for attempt in range(1, 4):
+        spec = build_quick_spec(style, story_text, feedback)
+        spec.pop("out", None)
+        spec.pop("template", None)
+        with open(spec_path, "w", encoding="utf-8") as f:
+            json.dump(spec, f, ensure_ascii=False, indent=2)
+        if os.path.exists(anim_mp4):
+            os.remove(anim_mp4)
+        res = run(f'python3 "{build_py}" "{spec_path}"', timeout=1800)
+        if res.returncode == 0 and os.path.exists(anim_mp4):
+            print(f"quick skill '{style}' built on attempt {attempt}")
+            break
+        feedback = (res.stdout + res.stderr)[-2000:]
+        print(f"quick skill attempt {attempt} failed:\n{feedback[-800:]}")
+        if attempt == 3:
+            raise RuntimeError(f"'{style}' build failed after 3 attempts:\n{feedback[-1200:]}")
+
+    os.makedirs(os.path.dirname(OUTPUT_VIDEO), exist_ok=True)
+    mux_quick_video(anim_mp4, voice_wav, OUTPUT_VIDEO)
+    tg_send_video_for_approval(OUTPUT_VIDEO, f"🎬 {style} പ്രിവ്യൂ തയ്യാറായി!\n\nYouTube-ലേക്ക് 'Approve' അമർത്തുക.")
+    return OUTPUT_VIDEO
+
+
+SUPPORTED_RENDERERS = ("ricks-clips", "kerala-puppet") + QUICK_SKILLS
 
 
 def _build_sync(story_text, style, custom_audio_path, test_mode):
@@ -846,8 +949,8 @@ def _build_sync(story_text, style, custom_audio_path, test_mode):
     if style not in SUPPORTED_RENDERERS:
         tg_send(f"ℹ️ '{style}' സ്റ്റൈൽ ഇതുവരെ ബന്ധിപ്പിച്ചിട്ടില്ല. Kerala Puppet 2D ഉപയോഗിക്കുന്നു.")
         style = "kerala-puppet"
-    if test_mode and style == "ricks-clips":
-        tg_send("🧪 ടെസ്റ്റ് മോഡിൽ Rick's Clips-ന് Gemini വേണം. അതിനാൽ Kerala Puppet 2D ഉപയോഗിക്കുന്നു.")
+    if test_mode and style != "kerala-puppet":
+        tg_send("🧪 ടെസ്റ്റ് മോഡിൽ ഈ സ്റ്റൈലിന് Gemini വേണം. അതിനാൽ Kerala Puppet 2D ഉപയോഗിക്കുന്നു.")
         style = "kerala-puppet"
 
     need_rom = style == "ricks-clips"
@@ -885,6 +988,8 @@ def _build_sync(story_text, style, custom_audio_path, test_mode):
 
     if style == "ricks-clips":
         return build_ricks_video(story_text, voice_wav, beats, voice_end)
+    if style in QUICK_SKILLS:
+        return render_quick_skill(story_text, style, voice_wav, voice_end)
 
     scenes_timing = [{"index": i, "text": b["text"], "start": b["start"], "end": b["end"],
                       "duration": round(b["end"] - b["start"], 3)} for i, b in enumerate(beats)]
