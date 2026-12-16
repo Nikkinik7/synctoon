@@ -1,0 +1,51 @@
+name: Auto Reel Upload (YouTube + Facebook + Instagram)
+
+on:
+  workflow_dispatch:
+    inputs:
+      video_source:
+        description: "Google Drive link or direct video URL"
+        required: true
+      caption:
+        description: "Caption / Title for Reel"
+        required: false
+        default: "Chembarathi #malayalam #reels"
+
+jobs:
+  publish_reel:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout code
+        uses: actions/checkout@v4
+
+      - name: Setup Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install packages
+        run: |
+          pip install requests
+
+      - name: Upload to YouTube (if yt_upload.py exists)
+        if: hashFiles('yt_upload.py') != ''
+        env:
+          VIDEO_SOURCE: ${{ github.event.inputs.video_source }}
+          REEL_CAPTION: ${{ github.event.inputs.caption }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+        run: |
+          python yt_upload.py
+
+      - name: Upload to Facebook & Instagram
+        env:
+          VIDEO_SOURCE: ${{ github.event.inputs.video_source }}
+          REEL_CAPTION: ${{ github.event.inputs.caption }}
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          META_API_VERSION: "v27.0"
+        run: |
+          python meta_upload.py
