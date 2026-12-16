@@ -168,7 +168,7 @@ def extract_html_code(raw_text):
 
 
 def enforce_fullscreen_and_hooks(html_code):
-    """Force full 1080x1920 edge-to-edge canvas (no miniature card borders) and attach renderFrame hook."""
+    """Force full 1080x1920 edge-to-edge canvas and attach renderFrame hook."""
     fullscreen_css = """
 <style>
   * { box-sizing: border-box; margin: 0 !important; padding: 0 !important; }
@@ -176,7 +176,7 @@ def enforce_fullscreen_and_hooks(html_code):
     width: 1080px !important;
     height: 1920px !important;
     overflow: hidden !important;
-    background: #0f172a !important;
+    background: #f8fafc !important;
   }
   canvas {
     position: fixed !important;
@@ -258,18 +258,18 @@ def generate_2d_animation_html(story_text, scenes_timing, total_duration, style=
         "stick-figure": (
             "Use expressive **Stick-Figure (Stickman)** characters inspired by the `stick-figure` skill: "
             "large, clear round white/cream heads with expressive eyes, eyebrows, and animated mouths, bold black limb strokes with articulated elbows/knees, "
-            "and large colorful environment props (desk, water glass, trees, houses, rain, sun) filling the full 1080x1920 screen."
+            "and large colorful environment props on a bright warm cream/sky daylight background (unless the story explicitly takes place at night)."
         ),
         "kurzgesagt": (
-            "Use the **Kurzgesagt** flat vector illustration style: full-bleed rich cosmic/twilight or vibrant sky gradients filling the entire 1080x1920 canvas, "
+            "Use the **Kurzgesagt** flat vector illustration style: vibrant, luminous daylight sky or warm sunlit room gradients (use dark night colors ONLY if the story explicitly happens at night), "
             "bold geometric shapes, soft glow highlights, layered parallax hills/buildings, and large cute rounded vector characters & props."
         ),
         "breakdown": (
-            "Use the **Breakdown Explainer** visual style: full-screen clean structured visual scenes, large spotlighted props, visual icons/diagrams, "
+            "Use the **Breakdown Explainer** visual style: bright, clean off-white/soft-blue full-screen scenes, large spotlighted props, visual icons/diagrams, "
             "and clear step-by-step scene transitions illustrating each sentence."
         ),
         "dan-koe": (
-            "Use the **Dan Koe** high-contrast minimalist editorial style: full-screen deep charcoal/black `#0a0a0a` background, large crisp white `#f8fafc` hand-drawn style strokes, "
+            "Use the **Dan Koe** high-contrast minimalist editorial style: deep charcoal/black `#0a0a0a` background, large crisp white `#f8fafc` hand-drawn style strokes, "
             "and single-accent gold/amber `#f59e0b` highlights on key story objects."
         )
     }
@@ -286,6 +286,7 @@ Create a complete, self-contained single-file `index.html` (`width="1080" height
 1. **FULL-SCREEN 1080x1920 EDGE-TO-EDGE CANVAS (NO MINIATURE BOX):**
    - Draw directly across the entire `1080` width and `1920` height of `<canvas id="c" width="1080" height="1920">`.
    - NEVER draw a small inner card or border box! The background sky/room wall MUST span from `x=0` to `x=1080` and `y=0` to `y=1920`.
+   - Match background brightness to the story setting: use bright daylight sky blue (`#87CEEB` to `#E0F2FE`), warm cream indoor walls (`#FEF3C7` to `#FDE68A`), and lush greens (`#22C55E`) by default; use dark night skies ONLY if the story specifically happens at night.
    - Make characters and props **LARGE** so they fill the vertical frame nicely: characters should be `550px` to `850px` tall (e.g., head around `y=750`, torso `y=900-1250`, table/floor around `y=1300-1650`), and key props (glass, trees, books, clock) should be `150px-350px` large!
 2. You MUST define `window.renderFrame = function(frameIndex) {{ ... }};` (where `fps = 30`, `t = frameIndex / 30`) and `window.ready = true;` at the end of `<script>`. Do NOT use `requestAnimationFrame`.
 3. Match the exact scene timings from `SCENES_TIMING` below (`total_duration = {total_duration}s`, `total_frames = {int(total_duration * 30)}`).
