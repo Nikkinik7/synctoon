@@ -860,6 +860,9 @@ def ensure_quick_kit():
 
 def build_quick_spec(style, story_text, feedback=""):
     sd = skill_dir_for(style)
+    retry_note = ""
+    if feedback:
+        retry_note = "PREVIOUS ATTEMPT FAILED. Fix this error and return the full spec:\n" + feedback
     skill_md = read_text(os.path.join(sd, "SKILL.md"))
     build_py = read_text(os.path.join(sd, "build.py"))
     prompt = f"""You are writing the spec JSON for the animation skill `{style}`, used for a Malayalam YouTube Short.
@@ -871,7 +874,7 @@ RULES:
 - Respect every length and count limit in check() in build.py.
 - Use the story below for the content. Never invent real statistics; numbers should be illustrative.
 - Do not ask questions. Just produce the spec.
-{("PREVIOUS ATTEMPT FAILED. Fix this error and return the full spec:\n" + feedback) if feedback else ""}
+{retry_note}
 
 === SKILL.md ===
 {skill_md}
