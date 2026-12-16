@@ -46,7 +46,7 @@ def call_gemini_text(prompt, expect_json=False):
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY found in environment!")
 
-    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
+    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
     errors = []
 
     for attempt in range(2):
@@ -56,7 +56,7 @@ def call_gemini_text(prompt, expect_json=False):
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {
-                        "temperature": 0.45,
+                        "temperature": 0.35,
                         "maxOutputTokens": 16384
                     }
                 }
@@ -197,7 +197,6 @@ def extract_json_obj(raw_text):
 
 
 def parse_file_blocks(raw_text):
-    """Parse ===FILE: name=== ... ===END=== blocks cleanly without JSON escaping errors."""
     files = {}
     pattern = re.compile(r"===FILE:\s*([a-zA-Z0-9_.-]+)===\s*\n(.*?)\n===END===", re.DOTALL)
     for m in pattern.finditer(raw_text):
@@ -210,7 +209,7 @@ def parse_file_blocks(raw_text):
 
 
 # ==============================================================================
-# ENGINE A: RICK'S CLIPS (Always Generates Fresh Story Scenes, Never Cached)
+# ENGINE A: RICK'S CLIPS (Strict Type-Safe TSX Generation, Always Fresh)
 # ==============================================================================
 def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
     root_tsx_path = os.path.join(ricks_code_dir, "src", "Root.tsx")
@@ -243,7 +242,7 @@ def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
 def check_typescript_errors(ricks_code_dir):
     res = subprocess.run(["npx", "tsc", "--noEmit"], cwd=ricks_code_dir, capture_output=True, text=True)
     if res.returncode != 0:
-        return (res.stdout + "\n" + res.stderr)[-2500:]
+        return (res.stdout + "\n" + res.stderr)[-3000:]
     return ""
 
 
@@ -266,59 +265,63 @@ async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_d
 
     total_frames = max(90, int(round(total_dur * 30)))
 
-    # Always generate fresh scenes & TSX for the video (never reuse cached video TSX)
+    # Read FULL working reference files + exact TypeScript definitions (no truncation!)
     ref_files = {}
     for rel in [
         "src/videos/02_mritak/timeline.ts",
         "src/videos/02_mritak/stage.ts",
         "src/videos/02_mritak/takes.ts",
         "src/videos/02_mritak/set.tsx",
-        "src/engine/chars_full/rig.tsx",
+        "src/videos/01_example/stage.ts",
+        "src/videos/01_example/set.tsx",
+        "src/engine/core/staging.ts",
+        "src/engine/chars_full/charparts.ts",
         "../library/characters/CHARACTERS.md",
         "../library/environments/ENVIRONMENTS.md"
     ]:
         p = os.path.join(RICKS_CODE_DIR, rel)
         if os.path.exists(p):
             with open(p, "r", encoding="utf-8") as f:
-                ref_files[rel] = f.read()[:3500]
+                ref_files[rel] = f.read()[:6500]
 
     base_prompt = f"""
 You are a Lead Remotion TypeScript/TSX Director in the `ricks-clips` engine (`src/videos/03_malayalam_short/`).
-Keep `look.ts` and `sfx.ts` untouched, and write complete, error-free replacement files for ONLY: `timeline.ts`, `stage.ts`, `takes.ts`, `set.tsx` that visually depict the EXACT Malayalam story below!
+Study the EXACT working files in `02_mritak` and `01_example` below, and write replacement files for: `timeline.ts`, `stage.ts`, `takes.ts`, `set.tsx` that visually depict the Malayalam story!
 
-### OUTPUT FORMAT (MANDATORY — DO NOT USE JSON):
-Output each file wrapped in exact markers like this:
+### OUTPUT FORMAT (MANDATORY):
+Output each file wrapped in exact markers:
 ===FILE: timeline.ts===
-// TypeScript code here
+// code
 ===END===
 
 ===FILE: stage.ts===
-// TypeScript code here
+// code
 ===END===
 
 ===FILE: takes.ts===
-// TypeScript code here
+// code
 ===END===
 
 ===FILE: set.tsx===
-// TSX code here
+// code
 ===END===
 
-### VISUAL & TYPESCRIPT RULES:
-1. Completely replace the grocery store / demo scene! Set captions/phrases text to empty (`""` or `[]`) so NO English text ("this is a test", "watch him wave") appears on screen.
-2. Match the exact setting and actions in `SCENES_TIMING`:
-   - If the story takes place in a **classroom** ("ക്ലാസ്സിൽ"), build an indoor classroom set in `set.tsx` (warm indoor walls, floor, chalkboard on the back wall, teacher's wooden desk in front—NOT an outdoor street or grocery store!).
-   - When the character **lifts up a half-filled glass of water** ("മേശപ്പുറത്തിരുന്ന, പകുതി വെള്ളം നിറച്ച ഒരു ഗ്ലാസ് കയ്യിലെടുത്തു ഉയർത്തിപ്പിടിച്ചു"), build a clear glass cylinder with translucent blue water (`50%` height) and attach/position it at the character's raised hand (`pose` raising the arm up during that exact frame range!).
-   - Show seated students watching when mentioned ("ക്ലാസ്സിലുണ്ടായിരുന്നവരെല്ലാം").
-3. Preserve exact imports, exports, and TypeScript types from `02_mritak` so `tsc --noEmit` passes with ZERO errors! Total frames = `{total_frames}` (`{total_dur}` seconds at 30 fps).
+### CRITICAL TYPESCRIPT & ENGINE RULES (MUST OBEY OR COMPILATION FAILS):
+1. **NEVER USE React Three Fiber JSX tags** like `<mesh>`, `<group>`, `<boxGeometry>`, `<cylinderGeometry>`, `<meshStandardMaterial>` in `set.tsx`! This engine does NOT have `@react-three/fiber` JSX types. Look at `02_mritak/set.tsx` and `01_example/set.tsx`—use ONLY the exact components, kits (`IndiaSet`, `DowntownStreet`, `GroceryStore`, etc.), or imperative `THREE.Mesh` / `THREE.Group` helpers that `02_mritak/set.tsx` uses!
+2. **STRICT UNION TYPES IN `stage.ts`:**
+   - Look at `src/engine/core/staging.ts`, `src/engine/chars_full/charparts.ts`, `CHARACTERS.md`, and `ENVIRONMENTS.md` for the EXACT allowed string literals for `Who`, `Expr`, `Pose`, and `Things`!
+   - NEVER invent unallowed strings like `"teacher"` for `Who`, `"think"` for `Expr`, or `"hydrant"` for `Things`—pick ONLY valid union values defined in the engine!
+3. **STORY VISUALS & NO ENGLISH CAPTIONS:**
+   - Leave captions/phrases empty (`[]` or `""`) so NO English text ("this is a test", "watch him wave") appears on screen.
+   - Match the story setting and character actions using valid `stage.ts` poses (e.g., raising arm / holding prop) and `takes.ts` camera framing across `0` to `{total_frames}` frames (`{total_dur}` seconds at 30 fps).
 
 ### MALAYALAM STORY & EXACT TIMINGS:
 {json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
 
-### ENGINE & REFERENCE FILES:
+### FULL ENGINE & REFERENCE FILES:
 {json.dumps(ref_files, ensure_ascii=False)}
 """
-    send_tg_message("🎬 കഥയ്ക്കനുസരിച്ചുള്ള പുതിയ സീനുകളും പ്രോപ്സുകളും Rick's Clips-ൽ നിർമ്മിക്കുന്നു...")
+    send_tg_message("🎬 കഥയ്ക്കനുസരിച്ചുള്ള സീനുകളും പ്രോപ്സുകളും Rick's Clips-ൽ നിർമ്മിക്കുന്നു...")
 
     current_prompt = base_prompt
     for attempt in range(3):
@@ -338,11 +341,12 @@ Output each file wrapped in exact markers like this:
 
         print(f"Attempt {attempt + 1} TypeScript errors:\n{ts_err}")
         if attempt == 2:
-            raise RuntimeError(f"Remotion TSX compilation failed after 3 attempts:\n{ts_err[:800]}")
+            raise RuntimeError(f"Remotion TSX compilation failed after 3 attempts:\n{ts_err[:900]}")
 
         current_prompt = (
             f"{base_prompt}\n\n"
-            f"### PREVIOUS ATTEMPT HAD TYPESCRIPT ERRORS — FIX ALL OF THESE:\n{ts_err}\n"
+            f"### PREVIOUS ATTEMPT FAILED `tsc --noEmit` WITH THESE EXACT ERRORS — FIX EVERY SINGLE ONE:\n{ts_err}\n"
+            "Remember: NO <mesh>/<group>/<boxGeometry> JSX elements in set.tsx, and ONLY valid union values from staging.ts/CHARACTERS.md in stage.ts!\n"
             "Return all 4 files using ===FILE: name=== ... ===END=== markers."
         )
 
@@ -377,7 +381,6 @@ Output each file wrapped in exact markers like this:
 # ENGINE B: KERALA PUPPET 2D & MULTI-STYLE CANVAS ENGINE (Always Fresh Scenes)
 # ==============================================================================
 def plan_scenes_json(story_text, scenes_timing, style):
-    """Always plans fresh 2D scenes for the story (never cached)."""
     prompt = f"""
 You are a Malayalam 2D Puppet Animation Director.
 Break each timed sentence into a dynamic visual shot plan with varied camera angles (`wide_scene`, `two_shot_closeup`, `reaction_closeup`, `hands_insert`).
@@ -965,7 +968,6 @@ async def build_video_from_story(story_text, custom_audio_path=None, style="rick
         else:
             send_tg_message(f"🎙️ Edge-TTS വഴി മലയാളം ഓഡിയോ തയ്യാറാക്കി (Style: {style})...")
 
-    # ALWAYS generate fresh video scenes for the story (never cached!)
     if style == "ricks-clips":
         return await build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur)
 
