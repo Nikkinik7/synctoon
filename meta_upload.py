@@ -1,3 +1,4 @@
+import json
 import os
 import re
 import sys
@@ -28,6 +29,61 @@ def send_telegram_alert(text: str) -> None:
             print(f"Telegram alert failed ({resp.status_code}): {resp.text}")
     except Exception as exc:
         print(f"Telegram alert exception: {exc}")
+
+
+def parse_event_payload() -> dict:
+    raw = os.getenv("EVENT_PAYLOAD", "").strip()
+    if not raw or raw == "null":
+        return {}
+    try:
+        parsed = json.loads(raw)
+        return parsed if isinstance(parsed, dict) else {}
+    except Exception:
+        return {}
+
+
+def resolve_video_source(payload: dict) -> str:
+    candidates = [
+        os.getenv("VIDEO_SOURCE", ""),
+        os.getenv("INPUT_VIDEO_URL", ""),
+        str(payload.get("video_source") or ""),
+        str(payload.get("video_url") or ""),
+        str(payload.get("drive_url") or ""),
+        str(payload.get("url") or ""),
+    ]
+    for item in candidates:
+        val = item.strip()
+        if val and val.lower() != "null":
+            return val
+
+    # Fallback if a Google Drive link or URL was placed inside INPUT_TEXT / payload text
+    text_candidates = [
+        os.getenv("INPUT_TEXT", ""),
+        str(payload.get("text_input") or ""),
+        str(payload.get("caption") or ""),
+        str(payload.get("title") or ""),
+    ]
+    for txt in text_candidates:
+        m = re.search(r"https?://[^\s]+", txt)
+        if m:
+            return m.group(0).strip()
+
+    return ""
+
+
+def resolve_caption(payload: dict) -> str:
+    candidates = [
+        os.getenv("REEL_CAPTION", ""),
+        str(payload.get("caption") or ""),
+        str(payload.get("title") or ""),
+        os.getenv("INPUT_TEXT", ""),
+        str(payload.get("text_input") or ""),
+    ]
+    for item in candidates:
+        cleaned = re.sub(r"https?://\S+", "", item).strip()
+        if cleaned and cleaned.lower() != "null":
+            return cleaned
+    return "Chembarathi #malayalam #reels"
 
 
 def extract_gdrive_file_id(url: str) -> str | None:
@@ -270,17 +326,17 @@ def upload_to_instagram_reel(
 
 
 def main() -> None:
-    video_source = os.getenv("VIDEO_SOURCE", "").strip()
-    caption = os.getenv("REEL_CAPTION", "Chembarathi Animated Reel #malayalam #reels").strip()
+    payload = parse_event_payload()
+    video_source = resolve_video_source(payload)
+    caption = resolve_caption(payload)
     fb_page_id = os.getenv("FB_PAGE_ID", "").strip()
     fb_token = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
     ig_user_id = os.getenv("IG_USER_ID", "").strip()
     api_version = os.getenv("META_API_VERSION", "v27.0").strip()
 
     if not video_source:
-        err = "VIDEO_SOURCE environment variable is required (Google Drive link, URL, or file path)."
-        print(err)
-        sys.exit(1)
+        print("No video URL or Google Drive link found in payload/inputs; skipping Meta upload.")
+        return
 
     if not fb_page_id or not fb_token:
         alert_msg = (
