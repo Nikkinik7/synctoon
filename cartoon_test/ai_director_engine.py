@@ -41,7 +41,7 @@ def call_gemini_text(prompt, expect_json=False):
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY found in environment!")
 
-    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
+    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
     errors = []
 
     for attempt in range(2):
@@ -167,6 +167,34 @@ def extract_html_code(raw_text):
     return raw_text.strip()
 
 
+def ensure_render_frame_hook(html_code):
+    """Automatically attach window.renderFrame & window.ready bridge even if LLM named the draw function differently."""
+    if "window.renderFrame" in html_code and "window.ready" in html_code:
+        return html_code
+
+    bridge_script = """
+<script>
+(function() {
+  if (typeof window.renderFrame !== 'function') {
+    if (typeof renderFrame === 'function') {
+      window.renderFrame = renderFrame;
+    } else if (typeof drawFrame === 'function') {
+      window.renderFrame = drawFrame;
+    } else if (typeof draw === 'function') {
+      window.renderFrame = function(f) { draw(f / 30); };
+    } else if (typeof render === 'function') {
+      window.renderFrame = function(f) { render(f / 30); };
+    }
+  }
+  window.ready = true;
+})();
+</script>
+"""
+    if "</body>" in html_code:
+        return html_code.replace("</body>", bridge_script + "\n</body>")
+    return html_code + "\n" + bridge_script
+
+
 def load_skill_reference(style):
     skill_folder = os.path.join(SKILLS_DIR, "skills", style)
     if not os.path.exists(skill_folder):
@@ -176,19 +204,14 @@ def load_skill_reference(style):
     skill_md = os.path.join(skill_folder, "SKILL.md")
     if os.path.exists(skill_md):
         with open(skill_md, "r", encoding="utf-8") as f:
-            ref_text += f"### {style} SKILL.md:\n" + f.read()[:4500] + "\n\n"
+            ref_text += f"### {style} SKILL.md:\n" + f.read()[:3500] + "\n\n"
 
     if style == "stick-figure":
         for sub in ["engine/template/web/chars.js", "engine/template/web/env.js"]:
             p = os.path.join(skill_folder, sub)
             if os.path.exists(p):
                 with open(p, "r", encoding="utf-8") as f:
-                    ref_text += f"### {sub} (Reference drawing functions):\n" + f.read()[:3500] + "\n\n"
-    else:
-        tmpl = os.path.join(skill_folder, "template.html")
-        if os.path.exists(tmpl):
-            with open(tmpl, "r", encoding="utf-8") as f:
-                ref_text += f"### {style} template.html (Visual styling & helpers):\n" + f.read()[:4500] + "\n\n"
+                    ref_text += f"### {sub}:\n" + f.read()[:2500] + "\n\n"
 
     return ref_text
 
@@ -201,14 +224,14 @@ def generate_2d_animation_html(story_text, scenes_timing, total_duration, style=
         "stick-figure": (
             "Use expressive **Stick-Figure (Stickman)** characters inspired by the `stick-figure` skill: "
             "clean round white/cream heads with expressive eyes, eyebrows, and animated mouths, crisp black limb strokes with articulated elbows/knees, "
-            "and colorful environment props (desk, water glass, trees, houses, rain, sun) on a textured warm paper or pastel sky background."
+            "and colorful environment props (desk, water glass, trees, houses, rain, sun) on a warm paper or pastel sky background."
         ),
         "kurzgesagt": (
             "Use the **Kurzgesagt** flat vector illustration style: deep rich cosmic/twilight or vibrant sky gradients, "
             "bold geometric shapes, soft glow highlights, layered parallax hills/buildings, and cute rounded vector characters & props."
         ),
         "breakdown": (
-            "Use the **Breakdown Explainer** visual style: clean structured visual cards, spotlighted props, arrows/diagrams (visual icons only, no Malayalam text), "
+            "Use the **Breakdown Explainer** visual style: clean structured visual cards, spotlighted props, visual icons/diagrams (no Malayalam text), "
             "and clear step-by-step scene transitions illustrating each sentence."
         ),
         "dan-koe": (
@@ -226,8 +249,8 @@ Create a complete, self-contained single-file `index.html` (1080x1920 vertical 9
 {chosen_directive}
 
 ### CRITICAL TECHNICAL CONTRACT (MUST FOLLOW):
-1. Canvas size MUST be `width="1080" height="1920"`, styled with `margin:0; padding:0; overflow:hidden;`.
-2. Expose a global function `window.renderFrame(frameIndex)` (where `fps = 30`, `t = frameIndex / 30`). When `window.renderFrame(f)` is called, it synchronously draws the exact state for time `t` onto the 2D canvas. Set `window.ready = true;` once loaded.
+1. Include `<canvas id="c" width="1080" height="1920"></canvas>` styled with `margin:0; padding:0; overflow:hidden;`.
+2. You MUST define `window.renderFrame = function(frameIndex) {{ ... }};` (where `fps = 30`, `t = frameIndex / 30`) and `window.ready = true;` at the end of `<script>`. Do NOT use `requestAnimationFrame`.
 3. Match the exact scene timings from `SCENES_TIMING` below (`total_duration = {total_duration}s`, `total_frames = {int(total_duration * 30)}`).
 4. **CLEAR VISUAL STORYTELLING:**
    - Draw every specific object mentioned in the Malayalam story (e.g., water glass, table, psychologist/teacher, mango tree, rain, house, clock) clearly in the center/foreground (`x` between `200` and `880`, `y` between `650` and `1550`) so nothing is cut off or hidden!
@@ -239,18 +262,21 @@ Create a complete, self-contained single-file `index.html` (1080x1920 vertical 9
 ### STORY & EXACT SCENE TIMINGS:
 {timing_json}
 
-### SKILL REFERENCE FILES:
+### SKILL REFERENCE:
 {skill_ref}
 """
-    raw = call_gemini_text(prompt, expect_json=False)
-    html = extract_html_code(raw)
-    if "window.renderFrame" not in html:
-        raise RuntimeError("Generated HTML missing window.renderFrame(f) hook!")
-    return html
+    for attempt in range(3):
+        raw = call_gemini_text(prompt, expect_json=False)
+        html = extract_html_code(raw)
+        html = ensure_render_frame_hook(html)
+        if "<canvas" in html and "renderFrame" in html:
+            return html
+        print(f"Attempt {attempt + 1} HTML missing canvas/renderFrame, retrying...")
+
+    raise RuntimeError("Failed to generate valid 2D HTML after 3 attempts.")
 
 
 def build_render_script(project_dir):
-    # Symlink global node_modules into project_dir so Node ESM finds 'playwright'
     global_nm = subprocess.check_output(["npm", "root", "-g"], text=True).strip()
     local_nm = os.path.join(project_dir, "node_modules")
     if not os.path.exists(local_nm):
@@ -287,7 +313,7 @@ page.on('pageerror', (err) => {
 });
 
 await page.goto(`http://127.0.0.1:${port}/`, { waitUntil: 'networkidle' });
-await page.waitForFunction(() => window.ready === true, { timeout: 15000 });
+await page.waitForFunction(() => window.ready === true && typeof window.renderFrame === 'function', { timeout: 15000 });
 
 for (let f = 0; f < totalFrames; f++) {
   await page.evaluate((idx) => window.renderFrame(idx), f);
