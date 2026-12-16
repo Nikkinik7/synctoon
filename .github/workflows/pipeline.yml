@@ -73,3 +73,17 @@ jobs:
           INPUT_TEXT: ${{ github.event.inputs.text_input }}
           INPUT_VIDEO_URL: ${{ github.event.inputs.video_url }}
         run: python -u scripts/yt_upload.py
+
+      - name: Run Meta Upload (Facebook & Instagram)
+        if: ${{ github.event.action == 'upload_youtube' || (github.event_name == 'workflow_dispatch' && inputs.mode == 'youtube') }}
+        env:
+          FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
+          FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
+          IG_USER_ID: ${{ secrets.IG_USER_ID }}
+          TELEGRAM_BOT_TOKEN: ${{ secrets.TELEGRAM_BOT_TOKEN }}
+          TELEGRAM_CHAT_ID: ${{ secrets.TELEGRAM_CHAT_ID }}
+          EVENT_PAYLOAD: ${{ toJson(github.event.client_payload) }}
+          INPUT_TEXT: ${{ github.event.inputs.text_input }}
+          INPUT_VIDEO_URL: ${{ github.event.inputs.video_url }}
+          META_API_VERSION: "v27.0"
+        run: python -u meta_upload.py
