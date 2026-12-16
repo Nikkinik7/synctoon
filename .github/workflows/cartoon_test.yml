@@ -43,6 +43,13 @@ jobs:
           npm install -g playwright
           npx playwright install --with-deps chromium
 
+      - name: Ensure Rick's Clips Dependencies
+        run: |
+          if [ -d "cartoon_test/ricks-clips/code" ] && [ ! -d "cartoon_test/ricks-clips/code/node_modules" ]; then
+            cd cartoon_test/ricks-clips/code
+            npm install --no-audit --no-fund
+          fi
+
       - name: Send Hourly Story Ideas
         if: github.event.schedule == '0 * * * *'
         env:
@@ -71,16 +78,15 @@ jobs:
           YOUTUBE_CLIENT_SECRET: ${{ secrets.YOUTUBE_CLIENT_SECRET }}
           YOUTUBE_REFRESH_TOKEN: ${{ secrets.YOUTUBE_REFRESH_TOKEN }}
           TELEGRAM_UPDATE_JSON: ${{ github.event.inputs.telegram_update }}
-          NODE_PATH: /opt/hostedtoolcache/node/22.23.5/x64/lib/node_modules
         run: |
           export NODE_PATH=$(npm root -g)
           python cartoon_test/telegram_controller.py poll
 
-      - name: Save Bot State & Preview Video for Approval
+      - name: Save Bot State, Cache & Preview Video for Approval
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
           git pull --rebase || true
-          git add cartoon_test/bot_state.json cartoon_test/preview_output.mp4 || true
-          git commit -m "Update cartoon bot state and preview" || echo "No changes to commit"
+          git add cartoon_test/bot_state.json cartoon_test/preview_output.mp4 cartoon_test/cache/ || true
+          git commit -m "Update cartoon bot state, cache and preview" || echo "No changes to commit"
           git push || echo "Nothing to push"
