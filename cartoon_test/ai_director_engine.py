@@ -134,6 +134,11 @@ def gemini_text(prompt, json_mode=False):
     raise RuntimeError("All Gemini calls failed:\n" + "\n".join(errors[-6:]))
 
 
+def call_gemini_text(prompt, expect_json=False):
+    """Name the controller imports."""
+    return gemini_text(prompt, json_mode=expect_json)
+
+
 def parse_file_blocks(raw):
     files = {}
     pattern = re.compile(r"===FILE:\s*([A-Za-z0-9_.\-]+)\s*===\s*\n(.*?)\n?===END===", re.DOTALL)
@@ -251,6 +256,39 @@ async def tts_clip(text, out_mp3):
     return events
 
 
+DEFAULT_SETTINGS = ["kerala_village", "classroom", "tea_shop", "ocean_beach",
+                    "sky_clouds", "home_interior", "rainy_evening", "wedding_stage"]
+
+
+def default_scenes(scenes_timing):
+    """No-Gemini scene plan for test mode."""
+    out = []
+    for i, st in enumerate(scenes_timing):
+        out.append({"setting": DEFAULT_SETTINGS[i % len(DEFAULT_SETTINGS)], "shot_type": "wide_scene",
+                    "camera_motion": "gentle_float", "hero_role": "young_man", "hero_pose": "talking_gesture",
+                    "hero_expr": "happy", "hero_speaking": True, "prop_in_hand": "none",
+                    "secondary_role": "none", "secondary_expr": "happy", "secondary_speaking": False,
+                    "symbol_badge": "", "start": st["start"], "end": st["end"]})
+    return out
+
+
+def beats_from_duration(sentences, total, romanized=None):
+    """Spread known total duration over sentences by length (for a user's own audio)."""
+    weights = [max(1, len(s)) for s in sentences]
+    wsum = float(sum(weights))
+    beats, t = [], 0.0
+    for i, (sent, w) in enumerate(zip(sentences, weights)):
+        dur = total * w / wsum
+        tokens = sent.split()
+        manglish = romanized[i] if romanized else tokens
+        n = len(tokens)
+        spans = [(manglish[j], round(t + dur * j / n, 3), round(t + dur * (j + 1) / n, 3)) for j in range(n)]
+        beats.append({"name": f"b{i:02d}", "start": round(t, 3), "end": round(t + dur, 3),
+                      "text": sent, "words": spans})
+        t += dur
+    return beats, round(total, 3)
+
+
 async def build_voice_and_beats(sentences, romanized, work_dir):
     clips_dir = os.path.join(work_dir, "clips")
     os.makedirs(clips_dir, exist_ok=True)
@@ -258,7 +296,8 @@ async def build_voice_and_beats(sentences, romanized, work_dir):
     beats = []
     t = 0.0
     with open(list_path, "w", encoding="utf-8") as cf:
-        for i, (sent, manglish) in enumerate(zip(sentences, romanized)):
+        for i, sent in enumerate(sentences):
+            manglish = romanized[i] if romanized else sent.split()
             clean = re.sub(r'["“”]', "", sent).strip()
             mp3 = os.path.join(clips_dir, f"s{i:02d}.mp3")
             events = await tts_clip(clean, mp3)
@@ -633,10 +672,10 @@ server.close();
         f.write(render_mjs.strip())
 
 
-def render_2d_video(story_text, scenes_timing, voice_wav, total_dur, style):
+def render_2d_video(story_text, scenes_timing, voice_wav, total_dur, style, test_mode=False):
     os.makedirs(PROJECT_DIR, exist_ok=True)
     total_frames = max(60, int(round(total_dur * FPS)))
-    scenes_data = plan_scenes_json(story_text, scenes_timing, style)
+    scenes_data = default_scenes(scenes_timing) if test_mode else plan_scenes_json(story_text, scenes_timing, style)
     html_code = build_kerala_puppet_html(scenes_data, total_dur, style=style)
     with open(os.path.join(PROJECT_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_code)
@@ -654,34 +693,52 @@ def render_2d_video(story_text, scenes_timing, voice_wav, total_dur, style):
 # ----------------------------------------------------------------------------
 # PIPELINE
 # ----------------------------------------------------------------------------
-def build_video_from_story(story_text, style="ricks-clips"):
-    story_text = story_text.strip()
+SUPPORTED_RENDERERS = ("ricks-clips", "kerala-puppet")
+
+
+def _build_sync(story_text, style, custom_audio_path, test_mode):
+    story_text = (story_text or "").strip()
     if not story_text:
         raise RuntimeError("സ്ക്രിപ്റ്റ് ശൂന്യമാണ്.")
+    if style not in SUPPORTED_RENDERERS:
+        tg_send(f"ℹ️ '{style}' സ്റ്റൈൽ ഇതുവരെ ബന്ധിപ്പിച്ചിട്ടില്ല. Kerala Puppet 2D ഉപയോഗിക്കുന്നു.")
+        style = "kerala-puppet"
+    if test_mode and style == "ricks-clips":
+        tg_send("🧪 ടെസ്റ്റ് മോഡിൽ Rick's Clips-ന് Gemini വേണം. അതിനാൽ Kerala Puppet 2D ഉപയോഗിക്കുന്നു.")
+        style = "kerala-puppet"
 
-    h = story_hash(story_text)
-    cache = os.path.join(CACHE_DIR, f"story_{h}")
-    cache_json = os.path.join(cache, "beats.json")
-    cache_wav = os.path.join(cache, "voice.wav")
+    need_rom = style == "ricks-clips"
     sentences = split_sentences(story_text)
+    os.makedirs(WORK_DIR, exist_ok=True)
 
-    if os.path.exists(cache_json) and os.path.exists(cache_wav):
-        tg_send("⚡ സേവ് ചെയ്ത വോയ്‌സ് ഉപയോഗിക്കുന്നു.")
-        cached = json.load(open(cache_json, encoding="utf-8"))
-        beats, voice_end = cached["beats"], cached["voice_end"]
-        voice_wav = cache_wav
+    if custom_audio_path:
+        voice_wav = os.path.join(WORK_DIR, "custom_voice.wav")
+        run_ok(f'ffmpeg -y -i "{custom_audio_path}" -ar 44100 -ac 1 "{voice_wav}"')
+        total = get_audio_duration(voice_wav)
+        romanized = romanize_sentences(sentences) if need_rom else None
+        beats, voice_end = beats_from_duration(sentences, total, romanized)
     else:
-        tg_send("🎙️ മലയാളം വോയ്‌സ് തയ്യാറാക്കുന്നു...")
-        romanized = romanize_sentences(sentences)
-        work = os.path.join(WORK_DIR, "voice")
-        shutil.rmtree(work, ignore_errors=True)
-        os.makedirs(work, exist_ok=True)
-        voice_wav, beats, voice_end = asyncio.run(build_voice_and_beats(sentences, romanized, work))
-        os.makedirs(cache, exist_ok=True)
-        shutil.copy(voice_wav, cache_wav)
-        with open(cache_json, "w", encoding="utf-8") as f:
-            json.dump({"beats": beats, "voice_end": voice_end}, f, ensure_ascii=False)
-        voice_wav = cache_wav
+        key = story_hash(story_text) + ("_rom" if need_rom else "_raw")
+        cache = os.path.join(CACHE_DIR, f"story_{key}")
+        cache_json = os.path.join(cache, "beats.json")
+        cache_wav = os.path.join(cache, "voice.wav")
+        if os.path.exists(cache_json) and os.path.exists(cache_wav):
+            tg_send("⚡ സേവ് ചെയ്ത വോയ്‌സ് ഉപയോഗിക്കുന്നു.")
+            cached = json.load(open(cache_json, encoding="utf-8"))
+            beats, voice_end = cached["beats"], cached["voice_end"]
+            voice_wav = cache_wav
+        else:
+            tg_send("🎙️ മലയാളം വോയ്‌സ് തയ്യാറാക്കുന്നു...")
+            romanized = romanize_sentences(sentences) if need_rom else None
+            work = os.path.join(WORK_DIR, "voice")
+            shutil.rmtree(work, ignore_errors=True)
+            os.makedirs(work, exist_ok=True)
+            voice_wav, beats, voice_end = asyncio.run(build_voice_and_beats(sentences, romanized, work))
+            os.makedirs(cache, exist_ok=True)
+            shutil.copy(voice_wav, cache_wav)
+            with open(cache_json, "w", encoding="utf-8") as f:
+                json.dump({"beats": beats, "voice_end": voice_end}, f, ensure_ascii=False)
+            voice_wav = cache_wav
 
     if style == "ricks-clips":
         return build_ricks_video(story_text, voice_wav, beats, voice_end)
@@ -690,7 +747,12 @@ def build_video_from_story(story_text, style="ricks-clips"):
                       "duration": round(b["end"] - b["start"], 3)} for i, b in enumerate(beats)]
     if os.path.exists(PROJECT_DIR):
         shutil.rmtree(PROJECT_DIR)
-    return render_2d_video(story_text, scenes_timing, voice_wav, voice_end, style)
+    return render_2d_video(story_text, scenes_timing, voice_wav, voice_end, style, test_mode=test_mode)
+
+
+async def build_video_from_story(story_text, style="ricks-clips", custom_audio_path=None, test_mode=False):
+    """Async because telegram_controller.py awaits it. The heavy work runs in a thread."""
+    return await asyncio.to_thread(_build_sync, story_text, style, custom_audio_path, test_mode)
 
 
 def build_ricks_video(story_text, voice_wav, beats, voice_end):
@@ -721,101 +783,3 @@ def build_ricks_video(story_text, voice_wav, beats, voice_end):
     tg_send_video_for_approval(
         video, "🎬 പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക.")
     return video
-
-
-# ----------------------------------------------------------------------------
-# YOUTUBE (not implemented here: needs Google OAuth; see note in the answer)
-# ----------------------------------------------------------------------------
-def upload_to_youtube(video_path):
-    raise NotImplementedError("YouTube upload is not wired in this file yet.")
-
-
-# ----------------------------------------------------------------------------
-# TELEGRAM LOOP (this was missing: nothing used to read messages or buttons)
-# ----------------------------------------------------------------------------
-HELP = ("🎬 Ricks-clips ബോട്ട്\n\n"
-        "• സ്ക്രിപ്റ്റ് നേരിട്ട് അയയ്ക്കുക → വീഡിയോ ഉണ്ടാക്കും\n"
-        "• 'ഐഡിയ: ...' എന്ന് തുടങ്ങിയാൽ ആദ്യം സ്ക്രിപ്റ്റ് എഴുതും\n"
-        "• 🎭 ബട്ടൺ വഴി സ്റ്റൈൽ മാറ്റാം (Ricks Clips 3D / Kerala Puppet 2D)\n"
-        "• Approve അമർത്തിയാൽ YouTube-ലേക്ക് പോകും")
-
-
-def handle_update(u, state):
-    if "callback_query" in u:
-        cq = u["callback_query"]
-        tg_answer_callback(cq["id"])
-        if str(cq["message"]["chat"]["id"]) != CHAT_ID:
-            return
-        if cq["data"] == "approve_yt":
-            if not state.get("last_video"):
-                tg_send("ഒരു വീഡിയോയും ഇല്ല.")
-                return
-            try:
-                upload_to_youtube(state["last_video"])
-                tg_send("✅ YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്തു.")
-            except NotImplementedError as e:
-                tg_send(f"⚠️ {e}")
-        elif cq["data"] == "modify_req":
-            state["awaiting_modify"] = True
-            tg_send("പുതിയ സ്ക്രിപ്റ്റ് അയയ്ക്കുക.")
-        elif cq["data"] == "open_style_menu":
-            keyboard = {"inline_keyboard": [
-                [{"text": "🎨 Ricks Clips (3D)", "callback_data": "style_ricks-clips"}],
-                [{"text": "🖼️ Kerala Puppet (2D)", "callback_data": "style_kerala-puppet"}],
-            ]}
-            requests.post(f"{TG_BASE}/sendMessage", data={
-                "chat_id": CHAT_ID, "text": "ഏത് സ്റ്റൈലിൽ ഉണ്ടാക്കണം?",
-                "reply_markup": json.dumps(keyboard)}, timeout=30)
-        elif cq["data"].startswith("style_"):
-            state["style"] = cq["data"][len("style_"):]
-            tg_send(f"✅ സ്റ്റൈൽ: {state['style']}. അടുത്ത സ്ക്രിപ്റ്റ് മുതൽ ഇത് ഉപയോഗിക്കും.")
-        return
-
-    msg = u.get("message")
-    if not msg or str(msg["chat"]["id"]) != CHAT_ID:
-        return
-    text = (msg.get("text") or "").strip()
-    if not text:
-        return
-    if text in ("/start", "/help"):
-        tg_send(HELP)
-        return
-    if state.get("busy"):
-        tg_send("ഒരു വീഡിയോ ഇപ്പോൾ ഉണ്ടാക്കുകയാണ്. കഴിയുമ്പോൾ അറിയിക്കാം.")
-        return
-
-    state["busy"] = True
-    try:
-        state["awaiting_modify"] = False
-        if text.lower().startswith(("idea:", "ഐഡിയ:")):
-            idea = text.split(":", 1)[1].strip()
-            text = script_from_idea(idea)
-            tg_send("📝 സ്ക്രിപ്റ്റ്:\n\n" + text)
-        state["last_video"] = build_video_from_story(text, style=state.get("style", "ricks-clips"))
-    except Exception as e:
-        print("ERROR:", e)
-        tg_send("❌ പിശക്:\n" + str(e)[:3500])
-    finally:
-        state["busy"] = False
-
-
-def main():
-    if not BOT_TOKEN or not CHAT_ID:
-        sys.exit("CARTOON_BOT_TOKEN, TELEGRAM_CHAT_ID എന്നിവ environment-ൽ സെറ്റ് ചെയ്യുക.")
-    state = {}
-    offset = None
-    print("Bot running...")
-    while True:
-        try:
-            updates = tg_get_updates(offset)
-        except Exception as e:
-            print("getUpdates failed:", e)
-            time.sleep(5)
-            continue
-        for u in updates:
-            offset = u["update_id"] + 1
-            handle_update(u, state)
-
-
-if __name__ == "__main__":
-    main()
