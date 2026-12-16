@@ -167,14 +167,45 @@ def extract_html_code(raw_text):
     return raw_text.strip()
 
 
-def ensure_render_frame_hook(html_code):
-    """Automatically attach window.renderFrame & window.ready bridge even if LLM named the draw function differently."""
-    if "window.renderFrame" in html_code and "window.ready" in html_code:
-        return html_code
+def enforce_fullscreen_and_hooks(html_code):
+    """Force full 1080x1920 edge-to-edge canvas (no miniature card borders) and attach renderFrame hook."""
+    fullscreen_css = """
+<style>
+  * { box-sizing: border-box; margin: 0 !important; padding: 0 !important; }
+  html, body {
+    width: 1080px !important;
+    height: 1920px !important;
+    overflow: hidden !important;
+    background: #0f172a !important;
+  }
+  canvas {
+    position: fixed !important;
+    top: 0 !important;
+    left: 0 !important;
+    width: 1080px !important;
+    height: 1920px !important;
+    max-width: none !important;
+    max-height: none !important;
+    transform: none !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+    display: block !important;
+  }
+</style>
+"""
+    if "</head>" in html_code:
+        html_code = html_code.replace("</head>", fullscreen_css + "\n</head>")
+    else:
+        html_code = fullscreen_css + "\n" + html_code
 
     bridge_script = """
 <script>
 (function() {
+  const c = document.querySelector('canvas');
+  if (c) {
+    c.width = 1080;
+    c.height = 1920;
+  }
   if (typeof window.renderFrame !== 'function') {
     if (typeof renderFrame === 'function') {
       window.renderFrame = renderFrame;
@@ -191,8 +222,11 @@ def ensure_render_frame_hook(html_code):
 </script>
 """
     if "</body>" in html_code:
-        return html_code.replace("</body>", bridge_script + "\n</body>")
-    return html_code + "\n" + bridge_script
+        html_code = html_code.replace("</body>", bridge_script + "\n</body>")
+    else:
+        html_code = html_code + "\n" + bridge_script
+
+    return html_code
 
 
 def load_skill_reference(style):
@@ -223,19 +257,19 @@ def generate_2d_animation_html(story_text, scenes_timing, total_duration, style=
     style_directives = {
         "stick-figure": (
             "Use expressive **Stick-Figure (Stickman)** characters inspired by the `stick-figure` skill: "
-            "clean round white/cream heads with expressive eyes, eyebrows, and animated mouths, crisp black limb strokes with articulated elbows/knees, "
-            "and colorful environment props (desk, water glass, trees, houses, rain, sun) on a warm paper or pastel sky background."
+            "large, clear round white/cream heads with expressive eyes, eyebrows, and animated mouths, bold black limb strokes with articulated elbows/knees, "
+            "and large colorful environment props (desk, water glass, trees, houses, rain, sun) filling the full 1080x1920 screen."
         ),
         "kurzgesagt": (
-            "Use the **Kurzgesagt** flat vector illustration style: deep rich cosmic/twilight or vibrant sky gradients, "
-            "bold geometric shapes, soft glow highlights, layered parallax hills/buildings, and cute rounded vector characters & props."
+            "Use the **Kurzgesagt** flat vector illustration style: full-bleed rich cosmic/twilight or vibrant sky gradients filling the entire 1080x1920 canvas, "
+            "bold geometric shapes, soft glow highlights, layered parallax hills/buildings, and large cute rounded vector characters & props."
         ),
         "breakdown": (
-            "Use the **Breakdown Explainer** visual style: clean structured visual cards, spotlighted props, visual icons/diagrams (no Malayalam text), "
+            "Use the **Breakdown Explainer** visual style: full-screen clean structured visual scenes, large spotlighted props, visual icons/diagrams, "
             "and clear step-by-step scene transitions illustrating each sentence."
         ),
         "dan-koe": (
-            "Use the **Dan Koe** high-contrast minimalist editorial style: deep charcoal/black `#0a0a0a` background, crisp white `#f8fafc` hand-drawn style strokes, "
+            "Use the **Dan Koe** high-contrast minimalist editorial style: full-screen deep charcoal/black `#0a0a0a` background, large crisp white `#f8fafc` hand-drawn style strokes, "
             "and single-accent gold/amber `#f59e0b` highlights on key story objects."
         )
     }
@@ -243,20 +277,20 @@ def generate_2d_animation_html(story_text, scenes_timing, total_duration, style=
 
     prompt = f"""
 You are a master 2D Vector & HTML5 Canvas Animator.
-Create a complete, self-contained single-file `index.html` (1080x1920 vertical 9:16 resolution) that animates the Malayalam story below using HTML5 `<canvas>` (2D context) at 30fps!
+Create a complete, self-contained single-file `index.html` (`width="1080" height="1920"` full-bleed vertical 9:16 resolution) that animates the Malayalam story below using HTML5 `<canvas>` (2D context) at 30fps!
 
 ### SELECTED VISUAL STYLE ({style.upper()}):
 {chosen_directive}
 
-### CRITICAL TECHNICAL CONTRACT (MUST FOLLOW):
-1. Include `<canvas id="c" width="1080" height="1920"></canvas>` styled with `margin:0; padding:0; overflow:hidden;`.
+### CRITICAL LAYOUT & TECHNICAL RULES (MUST FOLLOW):
+1. **FULL-SCREEN 1080x1920 EDGE-TO-EDGE CANVAS (NO MINIATURE BOX):**
+   - Draw directly across the entire `1080` width and `1920` height of `<canvas id="c" width="1080" height="1920">`.
+   - NEVER draw a small inner card or border box! The background sky/room wall MUST span from `x=0` to `x=1080` and `y=0` to `y=1920`.
+   - Make characters and props **LARGE** so they fill the vertical frame nicely: characters should be `550px` to `850px` tall (e.g., head around `y=750`, torso `y=900-1250`, table/floor around `y=1300-1650`), and key props (glass, trees, books, clock) should be `150px-350px` large!
 2. You MUST define `window.renderFrame = function(frameIndex) {{ ... }};` (where `fps = 30`, `t = frameIndex / 30`) and `window.ready = true;` at the end of `<script>`. Do NOT use `requestAnimationFrame`.
 3. Match the exact scene timings from `SCENES_TIMING` below (`total_duration = {total_duration}s`, `total_frames = {int(total_duration * 30)}`).
-4. **CLEAR VISUAL STORYTELLING:**
-   - Draw every specific object mentioned in the Malayalam story (e.g., water glass, table, psychologist/teacher, mango tree, rain, house, clock) clearly in the center/foreground (`x` between `200` and `880`, `y` between `650` and `1550`) so nothing is cut off or hidden!
-   - Animate characters naturally (blinking eyes, mouth moving while speaking, arm gestures pointing/holding objects, subtle breathing/walking bounce).
-   - Add smooth 2D camera zoom/pan per scene and ambient particles (dust, rain, leaves, sparkles).
-   - Do NOT draw raw Malayalam text overlays on the canvas (avoid broken font boxes); tell the story visually through characters, actions, and props.
+4. **NO MALAYALAM TEXT ON CANVAS:**
+   - NEVER call `ctx.fillText` with Malayalam characters (Linux headless fonts break Malayalam vowel signs). Use ONLY visual acting, expressive faces, animated props, and simple universal symbols (`?`, `!`, `100g`, clock icons) if needed.
 5. 100% offline self-contained JS inside `<script>` (no external CDN links). Return ONLY the complete `index.html` code.
 
 ### STORY & EXACT SCENE TIMINGS:
@@ -268,7 +302,7 @@ Create a complete, self-contained single-file `index.html` (1080x1920 vertical 9
     for attempt in range(3):
         raw = call_gemini_text(prompt, expect_json=False)
         html = extract_html_code(raw)
-        html = ensure_render_frame_hook(html)
+        html = enforce_fullscreen_and_hooks(html)
         if "<canvas" in html and "renderFrame" in html:
             return html
         print(f"Attempt {attempt + 1} HTML missing canvas/renderFrame, retrying...")
@@ -305,7 +339,10 @@ const browser = await chromium.launch({
   headless: true,
   args: ['--no-sandbox', '--disable-dev-shm-usage']
 });
-const page = await browser.newPage({ viewport: { width: 1080, height: 1920 } });
+const page = await browser.newPage({
+  viewport: { width: 1080, height: 1920 },
+  deviceScaleFactor: 1
+});
 
 page.on('pageerror', (err) => {
   console.error('PAGE_ERROR:', err.message);
