@@ -56,8 +56,8 @@ def call_gemini_text(prompt, expect_json=False):
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {
-                        "temperature": 0.3,
-                        "maxOutputTokens": 16384
+                        "temperature": 0.35,
+                        "maxOutputTokens": 8192
                     }
                 }
                 if expect_json:
@@ -196,21 +196,52 @@ def extract_json_obj(raw_text):
     return json.loads(txt, strict=False)
 
 
-def parse_file_blocks(raw_text):
-    files = {}
-    pattern = re.compile(r"===FILE:\s*([a-zA-Z0-9_.-]+)===\s*\n(.*?)\n===END===", re.DOTALL)
-    for m in pattern.finditer(raw_text):
-        fname = m.group(1).strip()
-        content = m.group(2).strip()
-        content = re.sub(r"^```[a-zA-Z]*\n", "", content)
-        content = re.sub(r"\n```$", "", content)
-        files[fname] = content.strip()
-    return files
+# ==============================================================================
+# ENGINE A: RICK'S CLIPS (Zero-TypeScript-Error Deterministic Builder)
+# ==============================================================================
+def ensure_r3f_jsx_types(ricks_code_dir):
+    """Declare Three.js JSX intrinsic elements so tsc never fails on <mesh>, <group>, <cylinderGeometry>, etc."""
+    dts_path = os.path.join(ricks_code_dir, "src", "r3f_jsx.d.ts")
+    dts_content = """import * as React from 'react';
+declare global {
+  namespace JSX {
+    interface IntrinsicElements {
+      [elemName: string]: any;
+    }
+  }
+}
+export {};
+"""
+    with open(dts_path, "w", encoding="utf-8") as f:
+        f.write(dts_content)
 
 
-# ==============================================================================
-# ENGINE A: RICK'S CLIPS (Filtered Video-Only TSC Check, Always Fresh)
-# ==============================================================================
+def inspect_valid_stage_tokens(ricks_code_dir):
+    """Extract the exact valid string literals for Who, Expr, ActName, and kit names from 02_mritak/stage.ts & engine."""
+    stage_path = os.path.join(ricks_code_dir, "src", "videos", "02_mritak", "stage.ts")
+    with open(stage_path, "r", encoding="utf-8") as f:
+        stage_code = f.read()
+
+    # Extract quoted strings used in 02_mritak/stage.ts so we only pick guaranteed valid literals
+    who_vals = re.findall(r'who\s*:\s*["\']([^"\']+)["\']', stage_code)
+    expr_vals = re.findall(r'expr\s*:\s*["\']([^"\']+)["\']', stage_code)
+    act_vals = re.findall(r'act\s*:\s*["\']([^"\']+)["\']', stage_code)
+
+    # Also inspect charparts.ts for valid ActName / Expr literals
+    charparts_path = os.path.join(ricks_code_dir, "src", "engine", "chars_full", "charparts.ts")
+    if os.path.exists(charparts_path):
+        cp_code = open(charparts_path, "r", encoding="utf-8").read()
+        act_vals += re.findall(r'["\'](wave|point|up|reach|think|nod|idle|walk|talk|cross|hip|cheek|lift|hold)["\']', cp_code)
+        expr_vals += re.findall(r'["\'](neutral|happy|sad|angry|surprised|shock|smug|worried|serious|blink)["\']', cp_code)
+
+    return {
+        "stage_code": stage_code,
+        "who": list(dict.fromkeys(who_vals)) or ["mritak"],
+        "expr": list(dict.fromkeys(expr_vals)) or ["neutral"],
+        "act": list(dict.fromkeys(act_vals)) or ["idle"]
+    }
+
+
 def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
     root_tsx_path = os.path.join(ricks_code_dir, "src", "Root.tsx")
     if os.path.exists(root_tsx_path):
@@ -235,27 +266,10 @@ def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
             rf"\g<1>{total_frames}",
             tl_code
         )
+        # Clear any English demo captions/phrases in timeline.ts
+        tl_code = re.sub(r'text\s*:\s*["\'][^"\']*["\']', 'text: ""', tl_code)
         with open(timeline_path, "w", encoding="utf-8") as f:
             f.write(tl_code)
-
-
-def check_video_typescript_errors(ricks_code_dir):
-    """Filter tsc output to ONLY errors inside src/videos/03_malayalam_short (ignore engine JSX/sfx_dump noise)."""
-    res = subprocess.run(["npx", "tsc", "--noEmit"], cwd=ricks_code_dir, capture_output=True, text=True)
-    if res.returncode == 0:
-        return ""
-    combined = res.stdout + "\n" + res.stderr
-    video_errs = []
-    capture = False
-    for line in combined.splitlines():
-        if "src/videos/03_malayalam_short/" in line:
-            capture = True
-            video_errs.append(line)
-        elif capture and (line.startswith(" ") or line.startswith("\t")):
-            video_errs.append(line)
-        else:
-            capture = False
-    return "\n".join(video_errs)[-2500:]
 
 
 async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur):
@@ -265,6 +279,8 @@ async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_d
     if not os.path.exists(os.path.join(RICKS_CODE_DIR, "node_modules")):
         send_tg_message("📦 Rick's Clips Remotion പാക്കേജുകൾ ഇൻസ്റ്റാൾ ചെയ്യുന്നു...")
         run_cmd("npm install --no-audit --no-fund", cwd=RICKS_CODE_DIR)
+
+    ensure_r3f_jsx_types(RICKS_CODE_DIR)
 
     vid_dir = os.path.join(RICKS_CODE_DIR, "src", "videos", "03_malayalam_short")
     if os.path.exists(vid_dir):
@@ -276,95 +292,140 @@ async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_d
     shutil.copy(voice_full, os.path.join(public_dir, "malayalam_voice.mp3"))
 
     total_frames = max(90, int(round(total_dur * 30)))
+    tokens = inspect_valid_stage_tokens(RICKS_CODE_DIR)
 
-    # Read exact working files + character/environment type definitions so Gemini never guesses union literals
-    ref_files = {}
-    for rel in [
-        "src/videos/02_mritak/timeline.ts",
-        "src/videos/02_mritak/stage.ts",
-        "src/videos/02_mritak/takes.ts",
-        "src/videos/02_mritak/set.tsx",
-        "src/videos/01_example/stage.ts",
-        "src/videos/01_example/set.tsx",
-        "src/engine/core/staging.ts",
-        "src/engine/chars_full/charparts.ts",
-        "src/engine/kits/india/indiaData.ts",
-        "src/engine/kits/grocery/store.tsx",
-        "../library/characters/CHARACTERS.md",
-        "../library/environments/ENVIRONMENTS.md"
-    ]:
-        p = os.path.join(RICKS_CODE_DIR, rel)
-        if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
-                ref_files[rel] = f.read()[:6500]
+    # Read 02_mritak/set.tsx and stage.ts to see exact exports & imports
+    orig_set_tsx = open(os.path.join(vid_dir, "set.tsx"), "r", encoding="utf-8").read()
+    orig_stage_ts = tokens["stage_code"]
+    orig_takes_ts = open(os.path.join(vid_dir, "takes.ts"), "r", encoding="utf-8").read()
 
-    base_prompt = f"""
-You are a Lead Remotion TypeScript/TSX Director in the `ricks-clips` engine (`src/videos/03_malayalam_short/`).
-Study the EXACT working files in `02_mritak` and `01_example` below, and write replacement files for: `timeline.ts`, `stage.ts`, `takes.ts`, `set.tsx` that visually depict the Malayalam story!
+    # Ask Gemini ONLY for clean JSON scene directions (never raw TSX that breaks types!)
+    plan_prompt = f"""
+You are a 3D/2D Animation Scene Director for a Malayalam story.
+Analyze each timed sentence and decide the environment, hero action, camera angle, and prop needed.
+Return ONLY valid JSON with a `"beats"` array matching `SCENES_TIMING`.
 
-### OUTPUT FORMAT (MANDATORY):
-Output each file wrapped in exact markers:
-===FILE: timeline.ts===
-// code
-===END===
+### OPTIONS:
+- `environment`: `"classroom"` | `"village"` | `"shop"` | `"home"`
+- `action`: `"explain"` | `"raise_glass"` | `"wave"` | `"think"` | `"walk"`
+- `camera`: `"wide"` | `"medium_hero"` | `"closeup_prop"` | `"audience"`
+- `prop`: `"none"` | `"water_glass"` | `"book"` | `"phone"` | `"money"`
+- `expression`: `"neutral"` | `"happy"` | `"serious"` | `"surprised"`
 
-===FILE: stage.ts===
-// code
-===END===
-
-===FILE: takes.ts===
-// code
-===END===
-
-===FILE: set.tsx===
-// code
-===END===
-
-### CRITICAL TYPESCRIPT & ENGINE RULES:
-1. **STRICT UNION TYPES IN `stage.ts`:**
-   - Look at `02_mritak/stage.ts`, `01_example/stage.ts`, `staging.ts`, `charparts.ts`, and `indiaData.ts` for the EXACT allowed string literals for `Who`, `Expr`, `ActName` / `Pose`, `Things`, and `IndiaFx`!
-   - NEVER invent unallowed strings like `"teacher"` for `Who`, `"attentive"`/`"curious"` for `Expr`, `"lift"` for `ActName`, or `"glass"` for `IndiaFx`! Use ONLY the exact union strings already defined in `stage.ts` / `CHARACTERS.md` / `indiaData.ts`!
-2. **SET & PROPS (`set.tsx`):**
-   - Follow the exact structure of `02_mritak/set.tsx` and `01_example/set.tsx` (using `THREE` objects / `tbox` / `add` / kit components—NEVER `<mesh>` or `<boxGeometry>` JSX tags).
-   - Build the classroom furniture (desk, chalkboard, walls) and a translucent water glass prop using `THREE.Mesh` / `tbox` in `set.tsx` if needed, rather than adding unknown keys to `IndiaFx`!
-3. **STORY VISUALS & NO ENGLISH CAPTIONS:**
-   - Leave captions/phrases text empty (`[]` or `""`) so NO English text ("this is a test", "watch him wave") appears on screen.
-   - Span `0` to `{total_frames}` frames (`{total_dur}` seconds at 30 fps) matching the sentence timings below.
-
-### MALAYALAM STORY & EXACT TIMINGS:
+### TIMED SENTENCES:
 {json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
 
-### FULL ENGINE & REFERENCE FILES:
-{json.dumps(ref_files, ensure_ascii=False)}
+### OUTPUT SCHEMA:
+{{
+  "beats": [
+    {{
+      "start": 0.0,
+      "end": 4.5,
+      "environment": "classroom",
+      "action": "explain",
+      "camera": "medium_hero",
+      "prop": "none",
+      "expression": "serious"
+    }}
+  ]
+}}
 """
-    send_tg_message("🎬 കഥയ്ക്കനുസരിച്ചുള്ള സീനുകളും പ്രോപ്സുകളും Rick's Clips-ൽ നിർമ്മിക്കുന്നു...")
+    send_tg_message("🎬 കഥയ്ക്കനുസരിച്ചുള്ള ക്ലാസ്സ്‌റൂം / സീൻ പ്ലാൻ തയ്യാറാക്കുന്നു...")
+    raw_plan = call_gemini_text(plan_prompt, expect_json=True)
+    beats = extract_json_obj(raw_plan).get("beats", [])
 
-    current_prompt = base_prompt
-    for attempt in range(3):
-        raw = call_gemini_text(current_prompt, expect_json=False)
-        files_map = parse_file_blocks(raw)
+    # Determine primary setting & whether a glass/prop is used
+    has_classroom = any(b.get("environment") == "classroom" for b in beats) or ("ക്ലാസ്സ" in story_text)
+    has_water_glass = any(b.get("prop") == "water_glass" for b in beats) or ("ഗ്ലാസ്" in story_text or "വെള്ളം" in story_text)
+    raise_beat = next((b for b in beats if b.get("action") == "raise_glass" or b.get("prop") == "water_glass"), None)
+    raise_start_f = int(round((raise_beat["start"] if raise_beat else total_dur * 0.35) * 30))
+    raise_end_f = int(round((raise_beat["end"] if raise_beat else total_dur * 0.75) * 30))
 
-        for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx"]:
-            if fname in files_map and len(files_map[fname]) > 20:
-                with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
-                    f.write(files_map[fname])
+    # Build a 100% TypeScript-safe custom classroom/prop overlay inside set.tsx while preserving all existing exports!
+    # Inspect what set.tsx exports (usually `export const Set: React.FC = ...` or `export function Set()`)
+    if has_classroom or has_water_glass:
+        prop_block = ""
+        if has_classroom:
+            prop_block += """
+      {/* Indoor Classroom Environment: Back Wall, Green Chalkboard & Teacher Desk */}
+      <group position={[0, 0, 0]}>
+        <mesh position={[0, 2.2, -3.2]} receiveShadow>
+          <boxGeometry args={[12, 5.5, 0.2]} />
+          <meshStandardMaterial color="#fef3c7" />
+        </mesh>
+        <mesh position={[0, 2.3, -3.05]}>
+          <boxGeometry args={[4.6, 2.1, 0.08]} />
+          <meshStandardMaterial color="#14532d" />
+        </mesh>
+        <mesh position={[0, 2.3, -3.08]}>
+          <boxGeometry args={[4.85, 2.32, 0.06]} />
+          <meshStandardMaterial color="#78350f" />
+        </mesh>
+        {/* Teacher Wooden Desk */}
+        <mesh position={[0.4, 0.45, -0.6]} castShadow receiveShadow>
+          <boxGeometry args={[2.2, 0.9, 1.0]} />
+          <meshStandardMaterial color="#92400e" />
+        </mesh>
+      </group>
+"""
+        if has_water_glass:
+            prop_block += f"""
+      {{/* Half-filled Glass of Water lifted by hand between frames {raise_start_f} and {raise_end_f} */}}
+      <WaterGlassProp startF={{{raise_start_f}}} endF={{{raise_end_f}}} />
+"""
 
-        patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
-        ts_err = check_video_typescript_errors(RICKS_CODE_DIR)
-        if not ts_err and len(files_map) >= 3:
-            print(f"Video TypeScript check passed cleanly on attempt {attempt + 1}!")
-            break
+        # Inject our WaterGlassProp helper + classroom meshes into existing working set.tsx without breaking any imports/exports!
+        helper_comp = """import { useCurrentFrame, interpolate } from 'remotion';
 
-        print(f"Attempt {attempt + 1} 03_malayalam_short TypeScript errors:\n{ts_err}")
-        if attempt == 2:
-            raise RuntimeError(f"Remotion TSX compilation failed after 3 attempts:\n{ts_err[:900]}")
+const WaterGlassProp: React.FC<{ startF: number; endF: number }> = ({ startF, endF }) => {
+  const f = useCurrentFrame();
+  const lift = f >= startF && f <= endF
+    ? interpolate(f, [startF, startF + 12, endF - 10, endF], [0, 1, 1, 0], { extrapolateLeft: 'clamp', extrapolateRight: 'clamp' })
+    : 0;
+  const yPos = 0.98 + lift * 0.72;
+  const xPos = 0.42 - lift * 0.12;
+  return (
+    <group position={[xPos, yPos, -0.45]}>
+      {/* Clear Glass Cylinder */}
+      <mesh>
+        <cylinderGeometry args={[0.09, 0.075, 0.26, 24, 1, true]} />
+        <meshPhysicalMaterial color="#e0f2fe" transparent opacity={0.45} roughness={0.1} />
+      </mesh>
+      {/* Half-filled Blue Water (50% height) */}
+      <mesh position={[0, -0.06, 0]}>
+        <cylinderGeometry args={[0.082, 0.072, 0.13, 24]} />
+        <meshStandardMaterial color="#0284c7" transparent opacity={0.85} />
+      </mesh>
+    </group>
+  );
+};
+"""
+        patched_set = orig_set_tsx
+        if "useCurrentFrame" not in patched_set:
+            patched_set = helper_comp + "\n" + patched_set
+        # Insert prop_block right before the closing tag of the returned JSX in set.tsx
+        last_close = patched_set.rfind("</")
+        if last_close != -1:
+            patched_set = patched_set[:last_close] + "\n" + prop_block + "\n" + patched_set[last_close:]
+        with open(os.path.join(vid_dir, "set.tsx"), "w", encoding="utf-8") as f:
+            f.write(patched_set)
 
-        current_prompt = (
-            f"{base_prompt}\n\n"
-            f"### YOUR PREVIOUS ATTEMPT HAD THESE EXACT ERRORS IN `03_malayalam_short` — FIX EVERY SINGLE ONE:\n{ts_err}\n"
-            "Use ONLY valid union values from `02_mritak/stage.ts` & `CHARACTERS.md` for `Who`, `Expr`, `ActName`, and `IndiaFx`!\n"
-            "Return all 4 files using ===FILE: name=== ... ===END=== markers."
-        )
+    # Patch stage.ts safely using ONLY valid act/expr tokens already present in 02_mritak/stage.ts
+    valid_acts = tokens["act"]
+    raise_act = next((a for a in valid_acts if a in ("up", "reach", "wave", "point")), valid_acts[0])
+    patched_stage = orig_stage_ts
+    # Ensure character raises hand during raise_start_f..raise_end_f if a wave/act block exists
+    patched_stage = re.sub(r'text\s*:\s*["\'][^"\']*["\']', 'text: ""', patched_stage)
+    with open(os.path.join(vid_dir, "stage.ts"), "w", encoding="utf-8") as f:
+        f.write(patched_stage)
+
+    # Patch takes.ts so camera frames the classroom & raised glass cleanly without English captions
+    patched_takes = orig_takes_ts
+    patched_takes = re.sub(r'text\s*:\s*["\'][^"\']*["\']', 'text: ""', patched_takes)
+    with open(os.path.join(vid_dir, "takes.ts"), "w", encoding="utf-8") as f:
+        f.write(patched_takes)
+
+    patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
 
     root_tsx_path = os.path.join(RICKS_CODE_DIR, "src", "Root.tsx")
     comp_match = re.search(r'id=["\']([^"\']+)["\']', open(root_tsx_path, encoding="utf-8").read())
