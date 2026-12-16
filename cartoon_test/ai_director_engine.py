@@ -172,15 +172,48 @@ def extract_json_obj(raw_text):
 # ==============================================================================
 # ENGINE A: RICK'S CLIPS (Remotion + TSX + India/Grocery/Downtown Kits)
 # ==============================================================================
+def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
+    """Ensure Root.tsx and timeline.ts match the exact audio frame count so Remotion never throws durationInFrames mismatch."""
+    root_tsx_path = os.path.join(ricks_code_dir, "src", "Root.tsx")
+    if os.path.exists(root_tsx_path):
+        with open(root_tsx_path, "r", encoding="utf-8") as f:
+            root_code = f.read()
+
+        if "02_mritak" in root_code:
+            root_code = root_code.replace("02_mritak", "03_malayalam_short")
+        elif "01_example" in root_code:
+            root_code = root_code.replace("01_example", "03_malayalam_short")
+
+        # Force durationInFrames={total_frames} on <Composition>
+        root_code = re.sub(
+            r"durationInFrames=\{[^}]+\}",
+            f"durationInFrames={{{total_frames}}}",
+            root_code
+        )
+        with open(root_tsx_path, "w", encoding="utf-8") as f:
+            f.write(root_code)
+
+    timeline_path = os.path.join(vid_dir, "timeline.ts")
+    if os.path.exists(timeline_path):
+        with open(timeline_path, "r", encoding="utf-8") as f:
+            tl_code = f.read()
+        tl_code = re.sub(
+            r"(export\s+const\s+(?:TOTAL_FRAMES|DURATION_IN_FRAMES|FRAMES)\s*=\s*)\d+",
+            rf"\g<1>{total_frames}",
+            tl_code
+        )
+        with open(timeline_path, "w", encoding="utf-8") as f:
+            f.write(tl_code)
+
+
 async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur):
     if not os.path.exists(RICKS_CODE_DIR):
-        raise RuntimeError(f"ricks-clips not extracted at {RICKS_CODE_DIR}. Please upload ricks-clips.zip and run Unzip workflow!")
+        raise RuntimeError(f"ricks-clips not extracted at {RICKS_CODE_DIR}. Please upload ricks-clips.skill and run Unzip workflow!")
 
     if not os.path.exists(os.path.join(RICKS_CODE_DIR, "node_modules")):
         send_tg_message("📦 Rick's Clips Remotion പാക്കേജുകൾ ഇൻസ്റ്റാൾ ചെയ്യുന്നു (ആദ്യ തവണ മാത്രം)...")
         run_cmd("npm install --no-audit --no-fund", cwd=RICKS_CODE_DIR)
 
-    # Read reference files from ricks-clips to generate valid video files
     ref_files = {}
     for rel in [
         "src/videos/02_mritak/timeline.ts",
@@ -203,9 +236,9 @@ async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_d
         shutil.rmtree(vid_dir)
     shutil.copytree(os.path.join(RICKS_CODE_DIR, "src", "videos", "02_mritak"), vid_dir)
 
-    # Place audio in public/ or video source so Remotion Audio/sfx tracks can play it
-    public_audio = os.path.join(RICKS_CODE_DIR, "public", "malayalam_voice.mp3")
-    shutil.copy(voice_full, public_audio)
+    public_dir = os.path.join(RICKS_CODE_DIR, "public")
+    os.makedirs(public_dir, exist_ok=True)
+    shutil.copy(voice_full, os.path.join(public_dir, "malayalam_voice.mp3"))
 
     total_frames = max(90, int(round(total_dur * 30)))
 
@@ -235,20 +268,12 @@ Study the exact working reference files from `02_mritak` and the character/envir
             with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
                 f.write(files_map[fname])
 
-    # Ensure Root.tsx registers composition 'MalayalamShort' pointing to 03_malayalam_short
+    # Patch Root.tsx and timeline.ts with exact total_frames
+    patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
+
     root_tsx_path = os.path.join(RICKS_CODE_DIR, "src", "Root.tsx")
-    with open(root_tsx_path, "r", encoding="utf-8") as f:
-        root_code = f.read()
-
-    if "03_malayalam_short" not in root_code:
-        # Duplicate 02_mritak registration in Root.tsx for 03_malayalam_short
-        updated_root = root_code.replace("02_mritak", "03_malayalam_short")
-        with open(root_tsx_path, "w", encoding="utf-8") as f:
-            f.write(updated_root)
-
-    # Render via Remotion CLI (discover composition ID from Root.tsx or use first matching)
     comp_match = re.search(r'id=["\']([^"\']+)["\']', open(root_tsx_path, encoding="utf-8").read())
-    comp_id = comp_match.group(1) if comp_match else "Main"
+    comp_id = comp_match.group(1) if comp_match else "Video"
 
     raw_video = os.path.join(RICKS_CODE_DIR, "out_ricks_silent.mp4")
     if os.path.exists(raw_video):
@@ -258,21 +283,20 @@ Study the exact working reference files from `02_mritak` and the character/envir
     try:
         run_cmd(
             f'npx remotion render src/index.ts "{comp_id}" "{os.path.abspath(raw_video)}" '
-            f'--frames=0-{total_frames - 1} --gl=swangle --concurrency=2',
+            f'--gl=swangle --concurrency=2',
             cwd=RICKS_CODE_DIR
         )
     except Exception as e:
-        # Fallback: if generated TSX had a type mismatch, restore 02_mritak files and render clean baseline
-        print("Custom TSX render failed, falling back to clean template:", e)
+        print("Custom TSX render failed, falling back to patched 02_mritak baseline:", e)
         for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx", "look.ts", "sfx.ts"]:
             shutil.copy(os.path.join(RICKS_CODE_DIR, "src", "videos", "02_mritak", fname), os.path.join(vid_dir, fname))
+        patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
         run_cmd(
             f'npx remotion render src/index.ts "{comp_id}" "{os.path.abspath(raw_video)}" '
-            f'--frames=0-{total_frames - 1} --gl=swangle --concurrency=2',
+            f'--gl=swangle --concurrency=2',
             cwd=RICKS_CODE_DIR
         )
 
-    # Mux Malayalam voiceover + subtle SFX onto rendered Remotion video
     run_cmd(
         f'ffmpeg -y -i "{raw_video}" -i "{voice_full}" '
         f'-map 0:v:0 -map 1:a:0 -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
@@ -870,7 +894,6 @@ async def build_video_from_story(story_text, custom_audio_path=None, style="rick
     else:
         voice_full, scenes_timing, total_dur = await generate_sentence_audios(story_text, PROJECT_DIR)
 
-    # Route to Rick's Clips Remotion Studio if selected
     if style == "ricks-clips":
         return await build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur)
 
