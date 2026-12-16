@@ -56,7 +56,7 @@ def call_gemini_text(prompt, expect_json=False):
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {
-                        "temperature": 0.35,
+                        "temperature": 0.3,
                         "maxOutputTokens": 16384
                     }
                 }
@@ -209,7 +209,7 @@ def parse_file_blocks(raw_text):
 
 
 # ==============================================================================
-# ENGINE A: RICK'S CLIPS (Strict Type-Safe TSX Generation, Always Fresh)
+# ENGINE A: RICK'S CLIPS (Filtered Video-Only TSC Check, Always Fresh)
 # ==============================================================================
 def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
     root_tsx_path = os.path.join(ricks_code_dir, "src", "Root.tsx")
@@ -239,11 +239,23 @@ def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
             f.write(tl_code)
 
 
-def check_typescript_errors(ricks_code_dir):
+def check_video_typescript_errors(ricks_code_dir):
+    """Filter tsc output to ONLY errors inside src/videos/03_malayalam_short (ignore engine JSX/sfx_dump noise)."""
     res = subprocess.run(["npx", "tsc", "--noEmit"], cwd=ricks_code_dir, capture_output=True, text=True)
-    if res.returncode != 0:
-        return (res.stdout + "\n" + res.stderr)[-3000:]
-    return ""
+    if res.returncode == 0:
+        return ""
+    combined = res.stdout + "\n" + res.stderr
+    video_errs = []
+    capture = False
+    for line in combined.splitlines():
+        if "src/videos/03_malayalam_short/" in line:
+            capture = True
+            video_errs.append(line)
+        elif capture and (line.startswith(" ") or line.startswith("\t")):
+            video_errs.append(line)
+        else:
+            capture = False
+    return "\n".join(video_errs)[-2500:]
 
 
 async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur):
@@ -265,7 +277,7 @@ async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_d
 
     total_frames = max(90, int(round(total_dur * 30)))
 
-    # Read FULL working reference files + exact TypeScript definitions (no truncation!)
+    # Read exact working files + character/environment type definitions so Gemini never guesses union literals
     ref_files = {}
     for rel in [
         "src/videos/02_mritak/timeline.ts",
@@ -276,6 +288,8 @@ async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_d
         "src/videos/01_example/set.tsx",
         "src/engine/core/staging.ts",
         "src/engine/chars_full/charparts.ts",
+        "src/engine/kits/india/indiaData.ts",
+        "src/engine/kits/grocery/store.tsx",
         "../library/characters/CHARACTERS.md",
         "../library/environments/ENVIRONMENTS.md"
     ]:
@@ -306,14 +320,16 @@ Output each file wrapped in exact markers:
 // code
 ===END===
 
-### CRITICAL TYPESCRIPT & ENGINE RULES (MUST OBEY OR COMPILATION FAILS):
-1. **NEVER USE React Three Fiber JSX tags** like `<mesh>`, `<group>`, `<boxGeometry>`, `<cylinderGeometry>`, `<meshStandardMaterial>` in `set.tsx`! This engine does NOT have `@react-three/fiber` JSX types. Look at `02_mritak/set.tsx` and `01_example/set.tsx`—use ONLY the exact components, kits (`IndiaSet`, `DowntownStreet`, `GroceryStore`, etc.), or imperative `THREE.Mesh` / `THREE.Group` helpers that `02_mritak/set.tsx` uses!
-2. **STRICT UNION TYPES IN `stage.ts`:**
-   - Look at `src/engine/core/staging.ts`, `src/engine/chars_full/charparts.ts`, `CHARACTERS.md`, and `ENVIRONMENTS.md` for the EXACT allowed string literals for `Who`, `Expr`, `Pose`, and `Things`!
-   - NEVER invent unallowed strings like `"teacher"` for `Who`, `"think"` for `Expr`, or `"hydrant"` for `Things`—pick ONLY valid union values defined in the engine!
+### CRITICAL TYPESCRIPT & ENGINE RULES:
+1. **STRICT UNION TYPES IN `stage.ts`:**
+   - Look at `02_mritak/stage.ts`, `01_example/stage.ts`, `staging.ts`, `charparts.ts`, and `indiaData.ts` for the EXACT allowed string literals for `Who`, `Expr`, `ActName` / `Pose`, `Things`, and `IndiaFx`!
+   - NEVER invent unallowed strings like `"teacher"` for `Who`, `"attentive"`/`"curious"` for `Expr`, `"lift"` for `ActName`, or `"glass"` for `IndiaFx`! Use ONLY the exact union strings already defined in `stage.ts` / `CHARACTERS.md` / `indiaData.ts`!
+2. **SET & PROPS (`set.tsx`):**
+   - Follow the exact structure of `02_mritak/set.tsx` and `01_example/set.tsx` (using `THREE` objects / `tbox` / `add` / kit components—NEVER `<mesh>` or `<boxGeometry>` JSX tags).
+   - Build the classroom furniture (desk, chalkboard, walls) and a translucent water glass prop using `THREE.Mesh` / `tbox` in `set.tsx` if needed, rather than adding unknown keys to `IndiaFx`!
 3. **STORY VISUALS & NO ENGLISH CAPTIONS:**
-   - Leave captions/phrases empty (`[]` or `""`) so NO English text ("this is a test", "watch him wave") appears on screen.
-   - Match the story setting and character actions using valid `stage.ts` poses (e.g., raising arm / holding prop) and `takes.ts` camera framing across `0` to `{total_frames}` frames (`{total_dur}` seconds at 30 fps).
+   - Leave captions/phrases text empty (`[]` or `""`) so NO English text ("this is a test", "watch him wave") appears on screen.
+   - Span `0` to `{total_frames}` frames (`{total_dur}` seconds at 30 fps) matching the sentence timings below.
 
 ### MALAYALAM STORY & EXACT TIMINGS:
 {json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
@@ -334,19 +350,19 @@ Output each file wrapped in exact markers:
                     f.write(files_map[fname])
 
         patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
-        ts_err = check_typescript_errors(RICKS_CODE_DIR)
+        ts_err = check_video_typescript_errors(RICKS_CODE_DIR)
         if not ts_err and len(files_map) >= 3:
-            print(f"TypeScript check passed cleanly on attempt {attempt + 1}!")
+            print(f"Video TypeScript check passed cleanly on attempt {attempt + 1}!")
             break
 
-        print(f"Attempt {attempt + 1} TypeScript errors:\n{ts_err}")
+        print(f"Attempt {attempt + 1} 03_malayalam_short TypeScript errors:\n{ts_err}")
         if attempt == 2:
             raise RuntimeError(f"Remotion TSX compilation failed after 3 attempts:\n{ts_err[:900]}")
 
         current_prompt = (
             f"{base_prompt}\n\n"
-            f"### PREVIOUS ATTEMPT FAILED `tsc --noEmit` WITH THESE EXACT ERRORS — FIX EVERY SINGLE ONE:\n{ts_err}\n"
-            "Remember: NO <mesh>/<group>/<boxGeometry> JSX elements in set.tsx, and ONLY valid union values from staging.ts/CHARACTERS.md in stage.ts!\n"
+            f"### YOUR PREVIOUS ATTEMPT HAD THESE EXACT ERRORS IN `03_malayalam_short` — FIX EVERY SINGLE ONE:\n{ts_err}\n"
+            "Use ONLY valid union values from `02_mritak/stage.ts` & `CHARACTERS.md` for `Who`, `Expr`, `ActName`, and `IndiaFx`!\n"
             "Return all 4 files using ===FILE: name=== ... ===END=== markers."
         )
 
