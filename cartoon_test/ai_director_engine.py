@@ -34,8 +34,14 @@ VOICE = "ml-IN-MidhunNeural"
 FPS = 30
 TG_MAX_VIDEO_BYTES = 49 * 1024 * 1024                 # Telegram bot upload limit is 50 MB
 
+# Gemini 2.5 models are no longer available to new users, so they are not in the list.
+# Every model below is tried in order; if one fails, the next one is tried.
+# Override from the workflow with the GEMINI_MODELS env var (comma separated).
 GEMINI_MODELS = [m.strip() for m in os.environ.get(
-    "GEMINI_MODELS", "gemini-2.5-pro,gemini-2.5-flash").split(",") if m.strip()]
+    "GEMINI_MODELS",
+    "gemini-3.8-flash,gemini-3.7-flash,gemini-3.6-flash,"
+    "gemini-3.5-flash,gemini-3.5-flash-lite,gemini-3.1-flash-lite"
+).split(",") if m.strip()]
 
 os.makedirs(WORK_DIR, exist_ok=True)
 os.makedirs(CACHE_DIR, exist_ok=True)
@@ -99,14 +105,20 @@ def get_gemini_keys():
 
 
 def gemini_text(prompt, json_mode=False):
+    """Try every model in GEMINI_MODELS in order, with every key for each model.
+    If a model fails (404 gone, 400, 429 quota, empty answer, cut off), move on to the next model.
+    Gemini is used ONLY for text/JSON/code. Voice is always Edge TTS (see tts_clip)."""
     keys = get_gemini_keys()
     if not keys:
         raise RuntimeError("GEMINI_API_KEY environment variable set cheyyuka.")
     errors = []
     for model in GEMINI_MODELS:
+        skip_model = False                      # 404 / 400 / MAX_TOKENS: other keys will not help
         for idx, key in enumerate(keys, 1):
+            if skip_model:
+                break
             url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-            gen_cfg = {"temperature": 0.3, "maxOutputTokens": 65536}
+            gen_cfg = {"temperature": 0.3, "maxOutputTokens": 32768}
             if json_mode:
                 gen_cfg["responseMimeType"] = "application/json"
             payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_cfg}
@@ -122,17 +134,23 @@ def gemini_text(prompt, json_mode=False):
                     text = "".join(p.get("text", "") for p in parts)
                     if cand.get("finishReason") == "MAX_TOKENS":
                         errors.append(f"{model}: output cut off (MAX_TOKENS)")
+                        skip_model = True
                         break
                     if text.strip():
+                        print(f"Gemini OK: {model} key#{idx}")
                         return text
-                    errors.append(f"{model}: empty response")
+                    errors.append(f"{model} key#{idx}: empty response")
                     break
                 errors.append(f"{model} key#{idx} HTTP {r.status_code}: {r.text[:160]}")
-                if r.status_code in (429, 503) and attempt == 0:
-                    time.sleep(8)
+                if r.status_code in (400, 404):
+                    skip_model = True
+                    break
+                if r.status_code == 503 and attempt == 0:
+                    time.sleep(5)
                     continue
-                break
-    raise RuntimeError("All Gemini calls failed:\n" + "\n".join(errors[-6:]))
+                break                            # 429 etc: next key, then next model
+        print(f"Gemini model '{model}' failed, trying next model...")
+    raise RuntimeError("All Gemini calls failed:\n" + "\n".join(errors[-12:]))
 
 
 def call_gemini_text(prompt, expect_json=False):
@@ -244,6 +262,7 @@ def tg_answer_callback(cq_id):
 
 # ----------------------------------------------------------------------------
 # VOICE + TIMING (sentence = one beat; word times from edge-tts when they line up)
+# The voice is ALWAYS Edge TTS (normal and test mode). Gemini never generates audio.
 # ----------------------------------------------------------------------------
 async def tts_clip(text, out_mp3):
     comm = edge_tts.Communicate(text, VOICE, rate="+0%")
@@ -262,7 +281,7 @@ DEFAULT_SETTINGS = ["kerala_village", "classroom", "tea_shop", "ocean_beach",
 
 
 def default_scenes(scenes_timing):
-    """No-Gemini scene plan for test mode."""
+    """No-Gemini scene plan. Used only as a last resort in test mode if every Gemini model fails."""
     out = []
     for i, st in enumerate(scenes_timing):
         out.append({"setting": DEFAULT_SETTINGS[i % len(DEFAULT_SETTINGS)], "shot_type": "wide_scene",
@@ -819,7 +838,18 @@ server.close();
 def render_2d_video(story_text, scenes_timing, voice_wav, total_dur, style, test_mode=False):
     os.makedirs(PROJECT_DIR, exist_ok=True)
     total_frames = max(60, int(round(total_dur * FPS)))
-    scenes_data = default_scenes(scenes_timing) if test_mode else plan_scenes_json(story_text, scenes_timing, style)
+
+    # Gemini plans the scenes in every mode (test mode too).
+    # Test mode only falls back to the built-in default scenes if EVERY Gemini model fails.
+    try:
+        scenes_data = plan_scenes_json(story_text, scenes_timing, style)
+    except Exception as e:
+        if not test_mode:
+            raise
+        print("Gemini scene plan failed, using default scenes (test mode):", e)
+        tg_send("⚠️ Gemini സീൻ പ്ലാൻ പരാജയപ്പെട്ടു. ടെസ്റ്റ് മോഡിൽ ഡിഫോൾട്ട് സീനുകൾ ഉപയോഗിക്കുന്നു.")
+        scenes_data = default_scenes(scenes_timing)
+
     html_code = build_kerala_puppet_html(scenes_data, total_dur, style=style)
     with open(os.path.join(PROJECT_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_code)
@@ -834,9 +864,6 @@ def render_2d_video(story_text, scenes_timing, voice_wav, total_dur, style, test
     return OUTPUT_VIDEO
 
 
-# ----------------------------------------------------------------------------
-# PIPELINE
-# ----------------------------------------------------------------------------
 # ----------------------------------------------------------------------------
 # QUICK ANIMATION SKILLS (claude-animation-skills-main): spec.json -> build.py -> mp4
 # ----------------------------------------------------------------------------
@@ -942,6 +969,9 @@ def render_quick_skill(story_text, style, voice_wav, voice_end):
     return OUTPUT_VIDEO
 
 
+# ----------------------------------------------------------------------------
+# PIPELINE
+# ----------------------------------------------------------------------------
 SUPPORTED_RENDERERS = ("ricks-clips", "kerala-puppet") + QUICK_SKILLS
 
 
@@ -952,9 +982,10 @@ def _build_sync(story_text, style, custom_audio_path, test_mode):
     if style not in SUPPORTED_RENDERERS:
         tg_send(f"ℹ️ '{style}' സ്റ്റൈൽ ഇതുവരെ ബന്ധിപ്പിച്ചിട്ടില്ല. Kerala Puppet 2D ഉപയോഗിക്കുന്നു.")
         style = "kerala-puppet"
-    if test_mode and style != "kerala-puppet":
-        tg_send("🧪 ടെസ്റ്റ് മോഡിൽ ഈ സ്റ്റൈലിന് Gemini വേണം. അതിനാൽ Kerala Puppet 2D ഉപയോഗിക്കുന്നു.")
-        style = "kerala-puppet"
+
+    # NOTE: test mode no longer forces kerala-puppet.
+    # Test mode only means: voice = Edge TTS (which is the default in every mode anyway).
+    # Gemini is still used for everything else (scene plan, spec, scene files, romanization).
 
     need_rom = style == "ricks-clips"
     sentences = split_sentences(story_text)
@@ -977,7 +1008,7 @@ def _build_sync(story_text, style, custom_audio_path, test_mode):
             beats, voice_end = cached["beats"], cached["voice_end"]
             voice_wav = cache_wav
         else:
-            tg_send("🎙️ മലയാളം വോയ്‌സ് തയ്യാറാക്കുന്നു...")
+            tg_send("🎙️ മലയാളം വോയ്‌സ് തയ്യാറാക്കുന്നു (Edge TTS)...")
             romanized = romanize_sentences(sentences) if need_rom else None
             work = os.path.join(WORK_DIR, "voice")
             shutil.rmtree(work, ignore_errors=True)
