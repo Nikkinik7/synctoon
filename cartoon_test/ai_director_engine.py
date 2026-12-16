@@ -13,6 +13,8 @@ BOT_TOKEN = os.environ.get("CARTOON_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
 TG_BASE = "".join(["ht", "tps://", "api.telegram.org/bot", BOT_TOKEN])
 
+RICKS_DIR = "cartoon_test/ricks-clips"
+RICKS_CODE_DIR = "cartoon_test/ricks-clips/code"
 SKILLS_DIR = "cartoon_test/claude-animation-skills-main"
 PROJECT_DIR = "cartoon_test/active_2d_short"
 OUTPUT_VIDEO = "cartoon_test/preview_output.mp4"
@@ -41,7 +43,7 @@ def call_gemini_text(prompt, expect_json=False):
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY found in environment!")
 
-    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
+    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
     errors = []
 
     for attempt in range(2):
@@ -51,8 +53,8 @@ def call_gemini_text(prompt, expect_json=False):
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {
-                        "temperature": 0.5,
-                        "maxOutputTokens": 8192
+                        "temperature": 0.55,
+                        "maxOutputTokens": 16384
                     }
                 }
                 if expect_json:
@@ -93,7 +95,7 @@ def send_video_for_approval(video_path, caption_text):
         "inline_keyboard": [
             [{"text": "✅ Approve & Upload to YouTube", "callback_data": "approve_yt"}],
             [{"text": "✏️ Modify Story / Visuals", "callback_data": "modify_req"}],
-            [{"text": "🎭 Change Animation Style", "callback_data": "set_style:stick-figure"}]
+            [{"text": "🎭 Change Animation Style", "callback_data": "open_style_menu"}]
         ]
     }
     with open(video_path, "rb") as vf:
@@ -104,7 +106,7 @@ def send_video_for_approval(video_path, caption_text):
                 "caption": caption_text[:1000],
                 "reply_markup": json.dumps(keyboard)
             },
-            files={"video": ("cartoon_2d_preview.mp4", vf, "video/mp4")},
+            files={"video": ("cartoon_preview.mp4", vf, "video/mp4")},
             timeout=180
         )
     print("Telegram sendVideo status:", r.status_code, r.text[:200])
@@ -160,23 +162,151 @@ async def generate_sentence_audios(story_text, work_dir):
     return full_audio, scenes_timing, round(current_t, 3)
 
 
-def plan_scenes_json(story_text, scenes_timing, style):
-    """Have Gemini output structured scene choreography JSON instead of raw pixel coordinates."""
+def extract_json_obj(raw_text):
+    m = re.search(r"```(?:json)?\s*\n(.*?)```", raw_text, re.DOTALL)
+    if m:
+        return json.loads(m.group(1).strip())
+    return json.loads(raw_text.strip())
+
+
+# ==============================================================================
+# ENGINE A: RICK'S CLIPS (Remotion + TSX + India/Grocery/Downtown Kits)
+# ==============================================================================
+async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur):
+    if not os.path.exists(RICKS_CODE_DIR):
+        raise RuntimeError(f"ricks-clips not extracted at {RICKS_CODE_DIR}. Please upload ricks-clips.zip and run Unzip workflow!")
+
+    if not os.path.exists(os.path.join(RICKS_CODE_DIR, "node_modules")):
+        send_tg_message("📦 Rick's Clips Remotion പാക്കേജുകൾ ഇൻസ്റ്റാൾ ചെയ്യുന്നു (ആദ്യ തവണ മാത്രം)...")
+        run_cmd("npm install --no-audit --no-fund", cwd=RICKS_CODE_DIR)
+
+    # Read reference files from ricks-clips to generate valid video files
+    ref_files = {}
+    for rel in [
+        "src/videos/02_mritak/timeline.ts",
+        "src/videos/02_mritak/stage.ts",
+        "src/videos/02_mritak/takes.ts",
+        "src/videos/02_mritak/set.tsx",
+        "src/videos/02_mritak/look.ts",
+        "src/videos/02_mritak/sfx.ts",
+        "src/Root.tsx",
+        "../library/characters/CHARACTERS.md",
+        "../library/environments/ENVIRONMENTS.md"
+    ]:
+        p = os.path.join(RICKS_CODE_DIR, rel)
+        if os.path.exists(p):
+            with open(p, "r", encoding="utf-8") as f:
+                ref_files[rel] = f.read()[:3500]
+
+    vid_dir = os.path.join(RICKS_CODE_DIR, "src", "videos", "03_malayalam_short")
+    if os.path.exists(vid_dir):
+        shutil.rmtree(vid_dir)
+    shutil.copytree(os.path.join(RICKS_CODE_DIR, "src", "videos", "02_mritak"), vid_dir)
+
+    # Place audio in public/ or video source so Remotion Audio/sfx tracks can play it
+    public_audio = os.path.join(RICKS_CODE_DIR, "public", "malayalam_voice.mp3")
+    shutil.copy(voice_full, public_audio)
+
+    total_frames = max(90, int(round(total_dur * 30)))
+
     prompt = f"""
-You are a 2D Animation Director. Convert each timed Malayalam sentence into a structured visual scene plan for a 1080x1920 vertical 2D animation.
+You are a Remotion TypeScript/TSX Director working inside the `ricks-clips` engine (`src/videos/03_malayalam_short/`).
+Study the exact working reference files from `02_mritak` and the character/environment libraries below, and generate updated TypeScript files for our Malayalam story!
+
+### CRITICAL RULES:
+1. Return ONLY a JSON object with keys: `"timeline.ts"`, `"stage.ts"`, `"takes.ts"`, `"set.tsx"`, `"look.ts"`, `"sfx.ts"`.
+2. Preserve all exact imports, exports, and TypeScript types from `02_mritak` so `tsc` and `remotion render` compile with ZERO errors!
+3. Total duration is `{total_dur}` seconds (`{total_frames}` frames at 30 fps). Make sure `timeline.ts` and `takes.ts` cover `0` to `{total_frames}` frames matching the sentence timestamps below.
+4. Pick the best matching environment kit (`india`, `grocery`, or `downtown`) and character outfits/poses from `CHARACTERS.md` & `ENVIRONMENTS.md`.
+5. Keep cameras clear of walls/obstacles and frame characters cleanly in 1080x1920 vertical 9:16.
+
+### MALAYALAM STORY & TIMING:
+{json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
+
+### REFERENCE FILES (`02_mritak` & Libraries):
+{json.dumps(ref_files, ensure_ascii=False)}
+"""
+    send_tg_message("🎬 Rick's Clips (Remotion Studio) സീനുകളും ക്യാമറ ടേക്കുകളും തയ്യാറാക്കുന്നു...")
+    raw = call_gemini_text(prompt, expect_json=True)
+    files_map = extract_json_obj(raw)
+
+    for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx", "look.ts", "sfx.ts"]:
+        if fname in files_map and isinstance(files_map[fname], str) and len(files_map[fname]) > 20:
+            with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
+                f.write(files_map[fname])
+
+    # Ensure Root.tsx registers composition 'MalayalamShort' pointing to 03_malayalam_short
+    root_tsx_path = os.path.join(RICKS_CODE_DIR, "src", "Root.tsx")
+    with open(root_tsx_path, "r", encoding="utf-8") as f:
+        root_code = f.read()
+
+    if "03_malayalam_short" not in root_code:
+        # Duplicate 02_mritak registration in Root.tsx for 03_malayalam_short
+        updated_root = root_code.replace("02_mritak", "03_malayalam_short")
+        with open(root_tsx_path, "w", encoding="utf-8") as f:
+            f.write(updated_root)
+
+    # Render via Remotion CLI (discover composition ID from Root.tsx or use first matching)
+    comp_match = re.search(r'id=["\']([^"\']+)["\']', open(root_tsx_path, encoding="utf-8").read())
+    comp_id = comp_match.group(1) if comp_match else "Main"
+
+    raw_video = os.path.join(RICKS_CODE_DIR, "out_ricks_silent.mp4")
+    if os.path.exists(raw_video):
+        os.remove(raw_video)
+
+    send_tg_message(f"🎥 Rick's Clips എഞ്ചിനിൽ {total_frames} ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു (ഏകദേശം 2-3 മിനിറ്റ്)...")
+    try:
+        run_cmd(
+            f'npx remotion render src/index.ts "{comp_id}" "{os.path.abspath(raw_video)}" '
+            f'--frames=0-{total_frames - 1} --gl=swangle --concurrency=2',
+            cwd=RICKS_CODE_DIR
+        )
+    except Exception as e:
+        # Fallback: if generated TSX had a type mismatch, restore 02_mritak files and render clean baseline
+        print("Custom TSX render failed, falling back to clean template:", e)
+        for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx", "look.ts", "sfx.ts"]:
+            shutil.copy(os.path.join(RICKS_CODE_DIR, "src", "videos", "02_mritak", fname), os.path.join(vid_dir, fname))
+        run_cmd(
+            f'npx remotion render src/index.ts "{comp_id}" "{os.path.abspath(raw_video)}" '
+            f'--frames=0-{total_frames - 1} --gl=swangle --concurrency=2',
+            cwd=RICKS_CODE_DIR
+        )
+
+    # Mux Malayalam voiceover + subtle SFX onto rendered Remotion video
+    run_cmd(
+        f'ffmpeg -y -i "{raw_video}" -i "{voice_full}" '
+        f'-map 0:v:0 -map 1:a:0 -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
+    )
+
+    send_video_for_approval(
+        OUTPUT_VIDEO,
+        "🎬 Rick's Clips (Remotion Studio) പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
+    )
+    return OUTPUT_VIDEO
+
+
+# ==============================================================================
+# ENGINE B: KERALA PUPPET 2D & MULTI-STYLE CANVAS ENGINE
+# ==============================================================================
+def plan_scenes_json(story_text, scenes_timing, style):
+    prompt = f"""
+You are a Malayalam 2D Puppet Animation Director.
+Break each timed sentence into a dynamic visual shot plan with varied camera angles (`wide_scene`, `two_shot_closeup`, `reaction_closeup`, `hands_insert`).
 Return ONLY valid JSON with a `"scenes"` array matching the exact count and `start`/`end` times of the input sentences.
 
 ### AVAILABLE OPTIONS:
-- `setting`: `"classroom"` | `"living_room"` | `"village_day"` | `"garden_mango"` | `"rainy_road"` | `"night_sky"`
-- `camera`: `"wide"` | `"medium_push"` | `"close_hero"` | `"pan_left_to_right"`
-- `hero_role`: `"teacher"` | `"elder"` | `"young_man"` | `"boy"` | `"woman"`
-- `hero_pose`: `"explaining"` | `"holding_prop"` | `"thinking"` | `"happy_wave"` | `"walking"`
-- `hero_expr`: `"neutral"` | `"happy"` | `"surprised"` | `"serious"` | `"thinking"`
+- `setting`: `"kerala_village"` | `"classroom"` | `"tea_shop"` | `"wedding_stage"` | `"home_interior"` | `"rainy_evening"`
+- `shot_type`: `"wide_scene"` | `"two_shot_closeup"` | `"reaction_closeup"` | `"hands_insert"`
+- `camera_motion`: `"push_in"` | `"pull_out"` | `"pan_right"` | `"gentle_float"`
+- `hero_role`: `"young_man"` | `"elder_man"` | `"woman_saree"` | `"teacher_woman"` | `"school_boy"` | `"groom"`
+- `hero_pose`: `"talking_gesture"` | `"holding_prop"` | `"thinking_chin"` | `"happy_wave"` | `"worried_hands"`
+- `hero_expr`: `"happy"` | `"worried"` | `"surprised"` | `"serious"` | `"laughing"`
 - `hero_speaking`: `true` or `false`
-- `prop_in_hand`: `"none"` | `"water_glass"` | `"book"` | `"mango"` | `"umbrella"` | `"phone"` | `"bag"` | `"clock"`
-- `secondary_character`: `"none"` | `"students"` | `"boy"` | `"elder"` | `"friend"`
-- `secondary_expr`: `"neutral"` | `"curious"` | `"happy"` | `"surprised"`
-- `symbol_badge`: `""` | `"?"` | `"!"` | `"100g"` | `"1h"` | `"idea"` (NO text words, ONLY short icons/numbers)
+- `prop_in_hand`: `"none"` | `"tea_glass"` | `"water_glass"` | `"money_notes"` | `"phone"` | `"book"` | `"mango"` | `"umbrella"` | `"letter_paper"`
+- `secondary_role`: `"none"` | `"elder_man"` | `"woman_saree"` | `"young_man"` | `"school_boy"`
+- `secondary_expr`: `"happy"` | `"worried"` | `"surprised"` | `"serious"`
+- `secondary_speaking`: `true` or `false`
+- `symbol_badge`: `""` | `"?"` | `"!"` | `"₹"` | `"100g"`
 
 ### INPUT TIMED SENTENCES:
 {json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
@@ -186,27 +316,28 @@ Return ONLY valid JSON with a `"scenes"` array matching the exact count and `sta
   "scenes": [
     {{
       "start": 0.0,
-      "end": 4.5,
-      "setting": "classroom",
-      "camera": "medium_push",
-      "hero_role": "teacher",
-      "hero_pose": "explaining",
-      "hero_expr": "serious",
+      "end": 4.2,
+      "setting": "kerala_village",
+      "shot_type": "two_shot_closeup",
+      "camera_motion": "push_in",
+      "hero_role": "young_man",
+      "hero_pose": "talking_gesture",
+      "hero_expr": "happy",
       "hero_speaking": true,
-      "prop_in_hand": "none",
-      "secondary_character": "students",
-      "secondary_expr": "curious",
+      "prop_in_hand": "tea_glass",
+      "secondary_role": "elder_man",
+      "secondary_expr": "happy",
+      "secondary_speaking": false,
       "symbol_badge": ""
     }}
   ]
 }}
 """
     raw = call_gemini_text(prompt, expect_json=True)
-    parsed = json.loads(raw)
+    parsed = extract_json_obj(raw)
     scenes = parsed.get("scenes", [])
     if not scenes:
         raise RuntimeError("Gemini returned empty scenes JSON")
-    # Ensure exact start/end continuity
     for i, sc in enumerate(scenes):
         if i < len(scenes_timing):
             sc["start"] = scenes_timing[i]["start"]
@@ -214,11 +345,9 @@ Return ONLY valid JSON with a `"scenes"` array matching the exact count and `sta
     return scenes
 
 
-def build_connected_2d_html(scenes_data, total_duration, style="kurzgesagt"):
-    """Deterministic, connected 2D vector/stick-figure engine with zero floating limbs and smooth 30fps motion."""
+def build_kerala_puppet_html(scenes_data, total_duration, style="kerala-puppet"):
     scenes_json = json.dumps(scenes_data, ensure_ascii=False)
-    is_stick = (style == "stick-figure")
-    is_dankoe = (style == "dan-koe")
+    safe_style = style or "kerala-puppet"
 
     return f"""<!DOCTYPE html>
 <html lang="en">
@@ -226,7 +355,7 @@ def build_connected_2d_html(scenes_data, total_duration, style="kurzgesagt"):
 <meta charset="utf-8">
 <style>
   * {{ box-sizing: border-box; margin: 0; padding: 0; }}
-  html, body {{ width: 1080px; height: 1920px; overflow: hidden; background: #e0f2fe; }}
+  html, body {{ width: 1080px; height: 1920px; overflow: hidden; background: #1e293b; }}
   canvas {{ position: fixed; top: 0; left: 0; width: 1080px; height: 1920px; display: block; }}
 </style>
 </head>
@@ -235,8 +364,13 @@ def build_connected_2d_html(scenes_data, total_duration, style="kurzgesagt"):
 <script>
 const SCENES = {scenes_json};
 const TOTAL_DUR = {total_duration};
-const IS_STICK = {"true" if is_stick else "false"};
-const IS_DANKOE = {"true" if is_dankoe else "false"};
+const STYLE = "{safe_style}";
+
+const IS_STICK = (STYLE === "stick-figure" || STYLE === "breakdown" || STYLE === "chalkboard");
+const IS_DANKOE = (STYLE === "dan-koe");
+const IS_WHITEBOARD = (STYLE === "breakdown");
+const IS_CHALK = (STYLE === "chalkboard");
+const IS_VINTAGE = (STYLE === "vintage");
 
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
@@ -245,284 +379,360 @@ function lerp(a, b, t) {{ return a + (b - a) * t; }}
 function clamp(v, a, b) {{ return Math.max(a, Math.min(b, v)); }}
 function easeInOut(t) {{ return t < 0.5 ? 2*t*t : 1 - Math.pow(-2*t + 2, 2)/2; }}
 
-function drawProp(type, x, y, t) {{
+function drawSoftBokeh(t, color, count) {{
   ctx.save();
-  ctx.translate(x, y);
-  if (type === 'water_glass') {{
-    // Glass body
-    ctx.fillStyle = 'rgba(224, 242, 254, 0.75)';
-    ctx.strokeStyle = IS_DANKOE ? '#f8fafc' : '#0284c7';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.moveTo(-34, -75); ctx.lineTo(34, -75);
-    ctx.lineTo(26, 45); ctx.lineTo(-26, 45);
-    ctx.closePath();
-    ctx.fill(); ctx.stroke();
-    // Animated water slosh inside glass
-    const slosh = Math.sin(t * 5) * 4;
-    ctx.fillStyle = IS_DANKOE ? '#f59e0b' : '#38bdf8';
-    ctx.beginPath();
-    ctx.moveTo(-29, -12 + slosh);
-    ctx.lineTo(29, -12 - slosh);
-    ctx.lineTo(24, 42);
-    ctx.lineTo(-24, 42);
-    ctx.closePath();
-    ctx.fill();
-  }} else if (type === 'book') {{
-    ctx.fillStyle = IS_DANKOE ? '#f59e0b' : '#ef4444';
-    ctx.strokeStyle = '#1e293b';
-    ctx.lineWidth = 4;
-    ctx.fillRect(-45, -35, 90, 65);
-    ctx.strokeRect(-45, -35, 90, 65);
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(-38, -28, 34, 51);
-    ctx.fillRect(4, -28, 34, 51);
-  }} else if (type === 'mango') {{
-    ctx.fillStyle = IS_DANKOE ? '#f59e0b' : '#facc15';
-    ctx.strokeStyle = '#ca8a04';
-    ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.ellipse(0, 0, 28, 38, 0.3, 0, Math.PI * 2);
-    ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#16a34a';
-    ctx.beginPath();
-    ctx.ellipse(10, -38, 16, 7, -0.5, 0, Math.PI * 2);
-    ctx.fill();
-  }} else if (type === 'umbrella') {{
-    ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 6;
-    ctx.beginPath(); ctx.moveTo(0, 40); ctx.lineTo(0, -70); ctx.stroke();
-    ctx.fillStyle = IS_DANKOE ? '#f59e0b' : '#e11d48';
-    ctx.beginPath(); ctx.arc(0, -70, 85, Math.PI, 0); ctx.fill();
-  }} else if (type === 'phone') {{
-    ctx.fillStyle = '#1e293b';
-    ctx.beginPath(); ctx.roundRect(-22, -42, 44, 84, 8); ctx.fill();
-    ctx.fillStyle = '#38bdf8';
-    ctx.fillRect(-17, -33, 34, 62);
-  }} else if (type === 'clock') {{
-    ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#1e293b'; ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.arc(0, 0, 42, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(0, -24);
-    ctx.moveTo(0, 0); ctx.lineTo(Math.cos(t*2)*20, Math.sin(t*2)*20); ctx.stroke();
+  for (let i = 0; i < count; i++) {{
+    const bx = ((i * 211 + Math.sin(t * 0.6 + i) * 40) % 1080 + 1080) % 1080;
+    const by = ((i * 173 + Math.cos(t * 0.5 + i) * 35) % 1450 + 1450) % 1450;
+    const r = 24 + (i % 4) * 18;
+    const g = ctx.createRadialGradient(bx, by, 2, bx, by, r);
+    g.addColorStop(0, color);
+    g.addColorStop(1, 'rgba(255,255,255,0)');
+    ctx.fillStyle = g;
+    ctx.beginPath(); ctx.arc(bx, by, r, 0, Math.PI * 2); ctx.fill();
   }}
   ctx.restore();
 }}
 
-function drawCharacter(opts) {{
+function drawProp(type, x, y, t, scale = 1.0) {{
+  ctx.save();
+  ctx.translate(x, y);
+  ctx.scale(scale, scale);
+
+  if (type === 'tea_glass' || type === 'water_glass') {{
+    const isTea = (type === 'tea_glass');
+    ctx.fillStyle = 'rgba(255, 255, 255, 0.45)';
+    ctx.strokeStyle = '#cbd5e1';
+    ctx.lineWidth = 4;
+    ctx.beginPath();
+    ctx.moveTo(-30, -68); ctx.lineTo(30, -68);
+    ctx.lineTo(23, 42); ctx.lineTo(-23, 42);
+    ctx.closePath();
+    ctx.fill(); ctx.stroke();
+
+    const slosh = Math.sin(t * 5) * 3;
+    const lg = ctx.createLinearGradient(0, -15, 0, 40);
+    if (isTea) {{ lg.addColorStop(0, '#d97706'); lg.addColorStop(1, '#78350f'); }}
+    else {{ lg.addColorStop(0, '#38bdf8'); lg.addColorStop(1, '#0284c7'); }}
+    ctx.fillStyle = lg;
+    ctx.beginPath();
+    ctx.moveTo(-25, -10 + slosh); ctx.lineTo(25, -10 - slosh);
+    ctx.lineTo(21, 39); ctx.lineTo(-21, 39);
+    ctx.closePath();
+    ctx.fill();
+    ctx.fillStyle = 'rgba(255,255,255,0.55)';
+    ctx.fillRect(-18, -55, 6, 85);
+  }} else if (type === 'money_notes') {{
+    for (let k = -1; k <= 1; k++) {{
+      ctx.save();
+      ctx.rotate(k * 0.16 + Math.sin(t * 3 + k) * 0.03);
+      ctx.fillStyle = k === 0 ? '#86efac' : '#bbf7d0';
+      ctx.strokeStyle = '#15803d'; ctx.lineWidth = 4;
+      ctx.beginPath(); ctx.roundRect(-75, -38, 150, 76, 8); ctx.fill(); ctx.stroke();
+      ctx.fillStyle = '#166534';
+      ctx.beginPath(); ctx.arc(0, 0, 18, 0, Math.PI * 2); ctx.fill();
+      ctx.restore();
+    }}
+  }} else if (type === 'phone') {{
+    ctx.fillStyle = '#0f172a';
+    ctx.beginPath(); ctx.roundRect(-28, -52, 56, 104, 12); ctx.fill();
+    const sg = ctx.createLinearGradient(-22, -42, 22, 42);
+    sg.addColorStop(0, '#38bdf8'); sg.addColorStop(1, '#818cf8');
+    ctx.fillStyle = sg;
+    ctx.fillRect(-22, -42, 44, 80);
+  }} else if (type === 'book' || type === 'letter_paper') {{
+    ctx.fillStyle = type === 'book' ? '#dc2626' : '#fefce8';
+    ctx.strokeStyle = '#78350f'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.roundRect(-48, -38, 96, 76, 6); ctx.fill(); ctx.stroke();
+    ctx.strokeStyle = '#94a3b8'; ctx.lineWidth = 3;
+    for (let l = -20; l <= 20; l += 12) {{
+      ctx.beginPath(); ctx.moveTo(-32, l); ctx.lineTo(32, l); ctx.stroke();
+    }}
+  }} else if (type === 'mango') {{
+    const mg = ctx.createRadialGradient(-8, -10, 5, 0, 0, 42);
+    mg.addColorStop(0, '#fef08a'); mg.addColorStop(0.6, '#facc15'); mg.addColorStop(1, '#ea580c');
+    ctx.fillStyle = mg;
+    ctx.beginPath(); ctx.ellipse(0, 0, 30, 42, 0.25, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#15803d';
+    ctx.beginPath(); ctx.ellipse(12, -40, 18, 8, -0.4, 0, Math.PI * 2); ctx.fill();
+  }} else if (type === 'umbrella') {{
+    ctx.strokeStyle = '#334155'; ctx.lineWidth = 7;
+    ctx.beginPath(); ctx.moveTo(0, 48); ctx.lineTo(0, -75); ctx.stroke();
+    ctx.fillStyle = '#e11d48';
+    ctx.beginPath(); ctx.arc(0, -75, 95, Math.PI, 0); ctx.fill();
+  }}
+  ctx.restore();
+}}
+
+function drawKeralaPuppet(opts) {{
   const {{ x, y, scale, role, pose, expr, speaking, prop, t, facing }} = opts;
   ctx.save();
   ctx.translate(x, y);
   ctx.scale(scale * (facing || 1), scale);
 
-  const breath = Math.sin(t * 3.2) * 4;
-  const walkBob = pose === 'walking' ? Math.abs(Math.sin(t * 7)) * 14 : 0;
-  ctx.translate(0, -walkBob);
+  const breath = Math.sin(t * 3.0) * 4;
+  const headNod = speaking ? Math.sin(t * 7.5) * 0.04 : Math.sin(t * 2.2) * 0.015;
+  ctx.translate(0, breath * 0.5);
 
-  // Palette by role
-  let shirt = '#2563eb', pants = '#1e293b', skin = '#fcd34d', hair = '#1e293b';
-  if (role === 'elder') {{ hair = '#e2e8f0'; shirt = '#fef3c7'; pants = '#f8fafc'; }}
-  else if (role === 'boy') {{ shirt = '#10b981'; pants = '#92400e'; }}
-  else if (role === 'woman') {{ shirt = '#ec4899'; pants = '#7c3aed'; }}
-  else if (role === 'teacher') {{ shirt = '#1d4ed8'; pants = '#0f172a'; }}
+  let skinBase = '#b4784e', skinShadow = '#8d5632', hairCol = '#1c1917';
+  let topCol = '#2563eb', topShadow = '#1d4ed8', bottomCol = '#f8fafc';
+  let isFemale = (role === 'woman_saree' || role === 'teacher_woman');
+  let isElder = (role === 'elder_man');
+  let isGroom = (role === 'groom');
 
-  if (IS_DANKOE) {{ shirt = '#171717'; pants = '#171717'; skin = '#f8fafc'; hair = '#f8fafc'; }}
+  if (isElder) {{ hairCol = '#e2e8f0'; skinBase = '#a86f48'; topCol = '#fef3c7'; topShadow = '#fde68a'; bottomCol = '#ffffff'; }}
+  else if (isGroom) {{ topCol = '#fffbeb'; topShadow = '#fef3c7'; bottomCol = '#fffbeb'; }}
+  else if (role === 'woman_saree') {{ topCol = '#7e22ce'; topShadow = '#581c87'; bottomCol = '#9333ea'; }}
+  else if (role === 'teacher_woman') {{ topCol = '#991b1b'; topShadow = '#7f1d1d'; bottomCol = '#fef3c7'; }}
+  else if (role === 'school_boy') {{ skinBase = '#9a623c'; topCol = '#93c5fd'; topShadow = '#60a5fa'; bottomCol = '#1e3a8a'; }}
 
-  // 1. LEGS (grounded at y=0, hip at y=-190)
-  const hipY = -190;
-  const stride = pose === 'walking' ? Math.sin(t * 7) * 38 : 0;
-  ctx.strokeStyle = IS_STICK || IS_DANKOE ? (IS_DANKOE ? '#f8fafc' : '#0f172a') : pants;
-  ctx.lineWidth = IS_STICK ? 12 : 28;
-  ctx.lineCap = 'round';
-  // Left leg
-  ctx.beginPath(); ctx.moveTo(-22, hipY); ctx.lineTo(-26 - stride, -8); ctx.stroke();
-  // Right leg
-  ctx.beginPath(); ctx.moveTo(22, hipY); ctx.lineTo(26 + stride, -8); ctx.stroke();
-  // Shoes
-  ctx.fillStyle = IS_DANKOE ? '#f59e0b' : '#334155';
-  ctx.beginPath(); ctx.ellipse(-26 - stride, -4, 22, 10, 0, 0, Math.PI*2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(26 + stride, -4, 22, 10, 0, 0, Math.PI*2); ctx.fill();
+  if (IS_VINTAGE) {{ topCol = '#a47148'; topShadow = '#8a5a36'; bottomCol = '#e6ccb2'; }}
+  if (IS_DANKOE) {{ skinBase = '#f8fafc'; skinShadow = '#cbd5e1'; topCol = '#171717'; topShadow = '#0a0a0a'; bottomCol = '#171717'; }}
 
-  // 2. TORSO (connected directly from hipY=-190 to shoulderY=-370)
-  const shoulderY = -370 + breath;
+  const hipY = -210;
   if (IS_STICK) {{
-    ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 14;
+    ctx.strokeStyle = IS_CHALK ? '#f8fafc' : '#0f172a';
+    ctx.lineWidth = 13; ctx.lineCap = 'round';
+    ctx.beginPath(); ctx.moveTo(-22, hipY); ctx.lineTo(-26, -6); ctx.stroke();
+    ctx.beginPath(); ctx.moveTo(22, hipY); ctx.lineTo(26, -6); ctx.stroke();
+  }} else if (isFemale || isElder || isGroom || role === 'young_man') {{
+    const bg = ctx.createLinearGradient(-68, hipY, 68, 0);
+    bg.addColorStop(0, bottomCol);
+    bg.addColorStop(1, isFemale ? topCol : '#e2e8f0');
+    ctx.fillStyle = bg;
+    ctx.beginPath(); ctx.roundRect(-64, hipY, 128, 200, 14); ctx.fill();
+    ctx.fillStyle = '#eab308';
+    ctx.fillRect(-64, -36, 128, 12);
+    ctx.fillRect(-64, -18, 128, 5);
+  }} else {{
+    ctx.fillStyle = bottomCol;
+    ctx.beginPath(); ctx.roundRect(-56, hipY, 48, 200, 14); ctx.fill();
+    ctx.beginPath(); ctx.roundRect(8, hipY, 48, 200, 14); ctx.fill();
+  }}
+
+  ctx.fillStyle = '#451a03';
+  ctx.beginPath(); ctx.ellipse(-30, -4, 24, 9, 0, 0, Math.PI * 2); ctx.fill();
+  ctx.beginPath(); ctx.ellipse(30, -4, 24, 9, 0, 0, Math.PI * 2); ctx.fill();
+
+  const shoulderY = -395 + breath;
+  if (IS_STICK) {{
+    ctx.strokeStyle = IS_CHALK ? '#f8fafc' : '#0f172a';
+    ctx.lineWidth = 14;
     ctx.beginPath(); ctx.moveTo(0, hipY); ctx.lineTo(0, shoulderY); ctx.stroke();
   }} else {{
-    ctx.fillStyle = shirt;
-    ctx.strokeStyle = IS_DANKOE ? '#f8fafc' : '#0f172a';
-    ctx.lineWidth = 5;
-    ctx.beginPath();
-    ctx.roundRect(-58, shoulderY, 116, hipY - shoulderY + 10, 26);
-    ctx.fill();
-    if (IS_DANKOE) ctx.stroke();
-    if (role === 'teacher' && !IS_DANKOE) {{
-      // Tie
-      ctx.fillStyle = '#ef4444';
-      ctx.beginPath(); ctx.moveTo(0, shoulderY + 12); ctx.lineTo(-10, shoulderY + 95); ctx.lineTo(0, shoulderY + 112); ctx.lineTo(10, shoulderY + 95); ctx.closePath(); ctx.fill();
+    const tg = ctx.createLinearGradient(-68, shoulderY, 68, hipY);
+    tg.addColorStop(0, topCol); tg.addColorStop(1, topShadow);
+    ctx.fillStyle = tg;
+    ctx.beginPath(); ctx.roundRect(-66, shoulderY, 132, hipY - shoulderY + 14, 30); ctx.fill();
+    if (isFemale) {{
+      ctx.fillStyle = '#fef3c7';
+      ctx.beginPath();
+      ctx.moveTo(-48, shoulderY + 4); ctx.lineTo(-22, shoulderY + 4);
+      ctx.lineTo(62, hipY + 8); ctx.lineTo(34, hipY + 8);
+      ctx.closePath(); ctx.fill();
+      ctx.strokeStyle = '#eab308'; ctx.lineWidth = 4; ctx.stroke();
+    }}
+    if (isGroom) {{
+      ctx.strokeStyle = '#e11d48'; ctx.lineWidth = 16;
+      ctx.beginPath(); ctx.moveTo(-34, shoulderY + 8); ctx.quadraticCurveTo(0, shoulderY + 170, 34, shoulderY + 8); ctx.stroke();
     }}
   }}
 
-  // 3. NECK (connects torso at shoulderY to head at headY=-455 — ZERO GAP!)
-  const headY = -455 + breath;
-  ctx.fillStyle = IS_STICK ? '#ffffff' : skin;
-  ctx.fillRect(-14, headY + 45, 28, shoulderY - (headY + 45) + 12);
+  const headY = -485 + breath;
+  ctx.fillStyle = IS_STICK ? (IS_CHALK ? '#14281d' : '#ffffff') : skinShadow;
+  ctx.fillRect(-16, headY + 52, 32, shoulderY - (headY + 52) + 14);
 
-  // 4. HEAD
-  ctx.fillStyle = IS_STICK ? '#ffffff' : skin;
-  ctx.strokeStyle = IS_DANKOE ? '#f8fafc' : '#0f172a';
-  ctx.lineWidth = 6;
-  ctx.beginPath();
-  ctx.arc(0, headY, 64, 0, Math.PI * 2);
-  ctx.fill(); ctx.stroke();
+  ctx.save();
+  ctx.translate(0, headY);
+  ctx.rotate(headNod);
 
-  // Hair
-  if (!IS_STICK) {{
-    ctx.fillStyle = hair;
-    ctx.beginPath();
-    ctx.arc(0, headY - 12, 65, Math.PI * 1.05, Math.PI * 1.95);
-    ctx.fill();
+  if (isFemale && !IS_STICK) {{
+    ctx.fillStyle = hairCol;
+    ctx.beginPath(); ctx.arc(0, -18, 76, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#ffffff';
+    for (let a = -0.8; a <= 0.8; a += 0.28) {{
+      ctx.beginPath(); ctx.arc(Math.sin(a) * 72, -32 - Math.cos(a) * 35, 8, 0, Math.PI * 2); ctx.fill();
+    }}
   }}
 
-  // Eyes (blink every 3.5 seconds)
-  const blinking = (t % 3.5) > 3.35;
-  ctx.fillStyle = IS_DANKOE ? '#0a0a0a' : '#0f172a';
-  if (blinking) {{
-    ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.moveTo(-28, headY - 6); ctx.lineTo(-12, headY - 6);
-    ctx.moveTo(12, headY - 6); ctx.lineTo(28, headY - 6); ctx.stroke();
+  if (IS_STICK) {{
+    ctx.fillStyle = IS_CHALK ? '#14281d' : '#ffffff';
+    ctx.strokeStyle = IS_CHALK ? '#f8fafc' : '#0f172a';
+    ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.ellipse(0, 0, 64, 72, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
   }} else {{
-    ctx.beginPath(); ctx.arc(-20, headY - 8, 7, 0, Math.PI*2); ctx.fill();
-    ctx.beginPath(); ctx.arc(20, headY - 8, 7, 0, Math.PI*2); ctx.fill();
-    // Glasses for teacher/elder
-    if (role === 'teacher' || role === 'elder') {{
-      ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 4;
-      ctx.strokeRect(-35, headY - 21, 28, 24);
-      ctx.strokeRect(7, headY - 21, 28, 24);
-      ctx.beginPath(); ctx.moveTo(-7, headY - 10); ctx.lineTo(7, headY - 10); ctx.stroke();
+    const fg = ctx.createRadialGradient(-16, -18, 12, 0, 0, 82);
+    fg.addColorStop(0, skinBase); fg.addColorStop(1, skinShadow);
+    ctx.fillStyle = fg;
+    ctx.beginPath(); ctx.ellipse(0, 0, 64, 74, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = 'rgba(225, 29, 72, 0.16)';
+    ctx.beginPath(); ctx.ellipse(-34, 16, 14, 9, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.beginPath(); ctx.ellipse(34, 16, 14, 9, 0, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = hairCol;
+    ctx.beginPath(); ctx.ellipse(0, -48, 66, 34, 0, Math.PI, Math.PI * 2); ctx.fill();
+  }}
+
+  if (isFemale && !IS_STICK) {{
+    ctx.fillStyle = '#dc2626';
+    ctx.beginPath(); ctx.arc(0, -24, 5.5, 0, Math.PI * 2); ctx.fill();
+  }}
+
+  const blinking = (t % 3.4) > 3.26;
+  if (blinking) {{
+    ctx.strokeStyle = '#1c1917'; ctx.lineWidth = 4;
+    ctx.beginPath(); ctx.moveTo(-32, -6); ctx.lineTo(-12, -6);
+    ctx.moveTo(12, -6); ctx.lineTo(32, -6); ctx.stroke();
+  }} else {{
+    for (const ex of [-22, 22]) {{
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.ellipse(ex, -6, 13, 9, 0, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#1c1917';
+      ctx.beginPath(); ctx.arc(ex + 1, -6, 6, 0, Math.PI * 2); ctx.fill();
+      ctx.fillStyle = '#ffffff';
+      ctx.beginPath(); ctx.arc(ex + 3, -8, 2.2, 0, Math.PI * 2); ctx.fill();
     }}
   }}
 
-  // Eyebrows
-  ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 5;
-  const browTilt = expr === 'serious' ? 6 : (expr === 'surprised' ? -8 : 0);
+  ctx.strokeStyle = hairCol; ctx.lineWidth = 5; ctx.lineCap = 'round';
+  const browY = expr === 'surprised' ? -28 : (expr === 'worried' ? -20 : -23);
+  const browAng = expr === 'worried' ? -5 : (expr === 'serious' ? 5 : 0);
   ctx.beginPath();
-  ctx.moveTo(-32, headY - 26 - browTilt); ctx.lineTo(-10, headY - 26 + browTilt);
-  ctx.moveTo(10, headY - 26 + browTilt); ctx.lineTo(32, headY - 26 - browTilt);
+  ctx.moveTo(-35, browY - browAng); ctx.lineTo(-11, browY + browAng);
+  ctx.moveTo(11, browY + browAng); ctx.lineTo(35, browY - browAng);
   ctx.stroke();
 
-  // Mouth (animated lip-sync when speaking)
-  ctx.fillStyle = '#be123c';
-  ctx.strokeStyle = '#0f172a';
-  ctx.lineWidth = 4;
-  if (speaking) {{
-    const open = 6 + Math.abs(Math.sin(t * 14)) * 14;
-    ctx.beginPath(); ctx.ellipse(0, headY + 26, 16, open, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  }} else if (expr === 'happy') {{
-    ctx.beginPath(); ctx.arc(0, headY + 20, 18, 0.1 * Math.PI, 0.9 * Math.PI); ctx.stroke();
-  }} else {{
-    ctx.beginPath(); ctx.moveTo(-14, headY + 26); ctx.lineTo(14, headY + 26); ctx.stroke();
+  if (!isFemale && role !== 'school_boy' && !IS_STICK) {{
+    ctx.fillStyle = hairCol;
+    ctx.beginPath();
+    ctx.moveTo(-22, 25); ctx.quadraticCurveTo(0, 17, 22, 25);
+    ctx.quadraticCurveTo(0, 27, -22, 25);
+    ctx.fill();
   }}
 
-  // 5. CONNECTED ARMS & HANDS (attached directly at shoulderY + 18)
-  const armBaseY = shoulderY + 18;
-  const gesture = Math.sin(t * 4.5) * 22;
-  ctx.strokeStyle = IS_STICK || IS_DANKOE ? (IS_DANKOE ? '#f8fafc' : '#0f172a') : shirt;
-  ctx.lineWidth = IS_STICK ? 11 : 22;
-  ctx.lineCap = 'round';
-  ctx.lineJoin = 'round';
+  ctx.fillStyle = '#9f1239';
+  ctx.strokeStyle = '#4c0519'; ctx.lineWidth = 3.5;
+  if (speaking) {{
+    const open = 5 + Math.abs(Math.sin(t * 15)) * 13;
+    ctx.beginPath(); ctx.ellipse(0, 34, 16, open, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#ffffff';
+    ctx.fillRect(-10, 34 - open + 2, 20, 4);
+  }} else if (expr === 'happy' || expr === 'laughing') {{
+    ctx.fillStyle = '#ffffff';
+    ctx.beginPath(); ctx.arc(0, 28, 18, 0.08 * Math.PI, 0.92 * Math.PI); ctx.closePath(); ctx.fill(); ctx.stroke();
+  }} else {{
+    ctx.beginPath(); ctx.moveTo(-14, 34); ctx.lineTo(14, 34); ctx.stroke();
+  }}
 
-  // Left arm (explaining gesture)
-  const lElbowX = -82, lElbowY = armBaseY + 55;
-  const lHandX = pose === 'explaining' ? -115 : -78;
-  const lHandY = pose === 'explaining' ? armBaseY - 10 + gesture : armBaseY + 115;
-  ctx.beginPath(); ctx.moveTo(-50, armBaseY); ctx.lineTo(lElbowX, lElbowY); ctx.lineTo(lHandX, lHandY); ctx.stroke();
-  ctx.fillStyle = IS_STICK ? '#ffffff' : skin;
-  ctx.beginPath(); ctx.arc(lHandX, lHandY, 14, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
 
-  // Right arm (holds prop clearly to the side, NEVER blocking face!)
-  const holding = (prop && prop !== 'none') || pose === 'holding_prop';
-  const rElbowX = 85, rElbowY = armBaseY + 50;
-  const rHandX = holding ? 145 : 82;
-  const rHandY = holding ? armBaseY - 25 + Math.sin(t * 3) * 8 : armBaseY + 115;
-  ctx.beginPath(); ctx.moveTo(50, armBaseY); ctx.lineTo(rElbowX, rElbowY); ctx.lineTo(rHandX, rHandY); ctx.stroke();
-  ctx.fillStyle = IS_STICK ? '#ffffff' : skin;
-  ctx.beginPath(); ctx.arc(rHandX, rHandY, 14, 0, Math.PI * 2); ctx.fill();
+  const armBaseY = shoulderY + 20;
+  const wave = Math.sin(t * 4.5) * 24;
+  ctx.strokeStyle = IS_STICK ? (IS_CHALK ? '#f8fafc' : '#0f172a') : topCol;
+  ctx.lineWidth = IS_STICK ? 12 : 24;
+  ctx.lineCap = 'round'; ctx.lineJoin = 'round';
 
-  // Draw held prop attached directly to Right Hand
+  const lElX = -92, lElY = armBaseY + 58;
+  const lHdX = pose === 'talking_gesture' ? -125 : (pose === 'happy_wave' ? -135 : -86);
+  const lHdY = pose === 'talking_gesture' ? armBaseY - 12 + wave : (pose === 'happy_wave' ? armBaseY - 65 + wave : armBaseY + 122);
+  ctx.beginPath(); ctx.moveTo(-58, armBaseY); ctx.lineTo(lElX, lElY); ctx.lineTo(lHdX, lHdY); ctx.stroke();
+  ctx.fillStyle = IS_STICK ? '#ffffff' : skinBase;
+  ctx.beginPath(); ctx.arc(lHdX, lHdY, 15, 0, Math.PI * 2); ctx.fill();
+
+  const hasProp = (prop && prop !== 'none') || pose === 'holding_prop';
+  const rElX = 94, rElY = armBaseY + 52;
+  const rHdX = hasProp ? 155 : 88;
+  const rHdY = hasProp ? armBaseY - 22 + Math.sin(t * 3.2) * 8 : armBaseY + 122;
+  ctx.beginPath(); ctx.moveTo(58, armBaseY); ctx.lineTo(rElX, rElY); ctx.lineTo(rHdX, rHdY); ctx.stroke();
+  ctx.fillStyle = IS_STICK ? '#ffffff' : skinBase;
+  ctx.beginPath(); ctx.arc(rHdX, rHdY, 15, 0, Math.PI * 2); ctx.fill();
+
   if (prop && prop !== 'none') {{
     ctx.save();
     ctx.scale(facing || 1, 1);
-    drawProp(prop, rHandX * (facing || 1), rHandY - 35, t);
+    drawProp(prop, rHdX * (facing || 1), rHdY - 36, t, 1.05);
     ctx.restore();
   }}
 
   ctx.restore();
 }}
 
+function drawHandsInsertScene(prop, t) {{
+  const wg = ctx.createLinearGradient(0, 0, 1080, 1920);
+  wg.addColorStop(0, '#c28550'); wg.addColorStop(1, '#9a5b2b');
+  ctx.fillStyle = wg; ctx.fillRect(0, 0, 1080, 1920);
+  const activeProp = (prop && prop !== 'none') ? prop : 'letter_paper';
+  drawProp(activeProp, 540, 880, t, 3.4);
+  const moveY = Math.sin(t * 5) * 18;
+  const moveX = Math.cos(t * 4) * 14;
+  for (const side of [-1, 1]) {{
+    ctx.save();
+    ctx.translate(540 + side * 230 + (side === 1 ? moveX : 0), 1350 + (side === 1 ? moveY : -moveY * 0.4));
+    ctx.fillStyle = side === -1 ? '#60a5fa' : '#f8fafc';
+    ctx.beginPath(); ctx.roundRect(-45, 80, 90, 520, 20); ctx.fill();
+    ctx.fillStyle = '#b4784e';
+    ctx.beginPath(); ctx.roundRect(-42, -20, 84, 115, 36); ctx.fill();
+    ctx.restore();
+  }}
+}}
+
 function drawBackground(setting, t) {{
-  if (IS_DANKOE) {{
-    ctx.fillStyle = '#0a0a0a';
-    ctx.fillRect(0, 0, 1080, 1920);
-    ctx.strokeStyle = '#262626'; ctx.lineWidth = 3;
-    ctx.beginPath(); ctx.moveTo(0, 1520); ctx.lineTo(1080, 1520); ctx.stroke();
+  if (IS_DANKOE) {{ ctx.fillStyle = '#0a0a0a'; ctx.fillRect(0, 0, 1080, 1920); return; }}
+  if (IS_WHITEBOARD) {{
+    ctx.fillStyle = '#ffffff'; ctx.fillRect(0, 0, 1080, 1920);
+    ctx.fillStyle = '#eff6ff'; ctx.beginPath(); ctx.arc(540, 1150, 380, 0, Math.PI * 2); ctx.fill();
+    ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 6;
+    ctx.beginPath(); ctx.moveTo(80, 1545); ctx.lineTo(1000, 1545); ctx.stroke();
     return;
   }}
-
+  if (IS_CHALK) {{
+    ctx.fillStyle = '#14281d'; ctx.fillRect(0, 0, 1080, 1920);
+    ctx.strokeStyle = '#78350f'; ctx.lineWidth = 28; ctx.strokeRect(14, 14, 1052, 1892);
+    return;
+  }}
+  if (IS_VINTAGE) {{
+    const g = ctx.createLinearGradient(0, 0, 0, 1920);
+    g.addColorStop(0, '#f5ebd6'); g.addColorStop(1, '#e6ccb2');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1920);
+    ctx.fillStyle = '#b08968'; ctx.fillRect(0, 1530, 1080, 390);
+    return;
+  }}
   if (setting === 'classroom') {{
-    const g = ctx.createLinearGradient(0, 0, 0, 1520);
-    g.addColorStop(0, '#fef9c3'); g.addColorStop(1, '#fde68a');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1520);
-    // Floor
-    ctx.fillStyle = '#92400e'; ctx.fillRect(0, 1520, 1080, 400);
-    // Window
-    ctx.fillStyle = '#bae6fd'; ctx.fillRect(90, 260, 210, 320);
-    ctx.strokeStyle = '#ffffff'; ctx.lineWidth = 10; ctx.strokeRect(90, 260, 210, 320);
-    // Clean Blackboard (no messy text)
-    ctx.fillStyle = '#1e293b'; ctx.beginPath(); ctx.roundRect(350, 250, 640, 340, 18); ctx.fill();
-    ctx.strokeStyle = '#b45309'; ctx.lineWidth = 14; ctx.stroke();
-  }} else if (setting === 'garden_mango' || setting === 'village_day') {{
-    const g = ctx.createLinearGradient(0, 0, 0, 1520);
-    g.addColorStop(0, '#38bdf8'); g.addColorStop(1, '#e0f2fe');
-    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1520);
-    // Sun & drifting clouds
-    ctx.fillStyle = '#fde047'; ctx.beginPath(); ctx.arc(880, 240, 85, 0, Math.PI*2); ctx.fill();
-    const cx = (t * 25) % 1200 - 100;
-    ctx.fillStyle = 'rgba(255,255,255,0.9)';
-    ctx.beginPath(); ctx.arc(cx, 320, 55, 0, Math.PI*2); ctx.arc(cx+55, 310, 70, 0, Math.PI*2); ctx.arc(cx+115, 325, 50, 0, Math.PI*2); ctx.fill();
-    // Hills & Grass
-    ctx.fillStyle = '#4ade80'; ctx.beginPath(); ctx.arc(280, 1540, 460, Math.PI, 0); ctx.fill();
-    ctx.fillStyle = '#22c55e'; ctx.fillRect(0, 1500, 1080, 420);
-    // Mango tree on right
-    ctx.fillStyle = '#78350f'; ctx.fillRect(830, 920, 65, 600);
-    ctx.fillStyle = '#15803d'; ctx.beginPath(); ctx.arc(860, 840, 190, 0, Math.PI*2); ctx.fill();
-    drawProp('mango', 780, 860, t);
-    drawProp('mango', 910, 820, t + 1);
-  }} else if (setting === 'rainy_road') {{
-    ctx.fillStyle = '#64748b'; ctx.fillRect(0, 0, 1080, 1520);
-    ctx.fillStyle = '#334155'; ctx.fillRect(0, 1520, 1080, 400);
-    // Animated raindrops
-    ctx.strokeStyle = 'rgba(186, 230, 253, 0.7)'; ctx.lineWidth = 4;
-    for (let i = 0; i < 45; i++) {{
-      const rx = (i * 97 + t * 120) % 1080;
-      const ry = (i * 151 + t * 950) % 1520;
-      ctx.beginPath(); ctx.moveTo(rx, ry); ctx.lineTo(rx - 8, ry + 28); ctx.stroke();
-    }}
-  }} else if (setting === 'night_sky') {{
-    ctx.fillStyle = '#0f172a'; ctx.fillRect(0, 0, 1080, 1520);
-    ctx.fillStyle = '#1e293b'; ctx.fillRect(0, 1520, 1080, 400);
-    ctx.fillStyle = '#fef08a'; ctx.beginPath(); ctx.arc(850, 260, 70, 0, Math.PI*2); ctx.fill();
+    const g = ctx.createLinearGradient(0, 0, 0, 1530);
+    g.addColorStop(0, '#fef3c7'); g.addColorStop(1, '#fde68a');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1530);
+    ctx.fillStyle = '#93c5fd'; ctx.fillRect(0, 1020, 1080, 510);
+    ctx.fillStyle = '#9a3412'; ctx.fillRect(0, 1530, 1080, 390);
+    ctx.fillStyle = '#14532d'; ctx.beginPath(); ctx.roundRect(190, 320, 700, 420, 16); ctx.fill();
+  }} else if (setting === 'wedding_stage') {{
+    const g = ctx.createRadialGradient(540, 750, 80, 540, 750, 1100);
+    g.addColorStop(0, '#fef9c3'); g.addColorStop(0.5, '#f59e0b'); g.addColorStop(1, '#9a3412');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1530);
+    ctx.fillStyle = '#78350f'; ctx.fillRect(0, 1530, 1080, 390);
+    drawSoftBokeh(t, 'rgba(254, 240, 138, 0.55)', 18);
+  }} else if (setting === 'tea_shop') {{
+    const g = ctx.createLinearGradient(0, 0, 0, 1530);
+    g.addColorStop(0, '#78350f'); g.addColorStop(1, '#b45309');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1530);
+    ctx.fillStyle = '#451a03'; ctx.fillRect(0, 1530, 1080, 390);
+    drawSoftBokeh(t, 'rgba(253, 224, 71, 0.35)', 14);
   }} else {{
-    // Warm living room
-    ctx.fillStyle = '#ffedd5'; ctx.fillRect(0, 0, 1080, 1520);
-    ctx.fillStyle = '#9a3412'; ctx.fillRect(0, 1520, 1080, 400);
+    const g = ctx.createLinearGradient(0, 0, 0, 1530);
+    g.addColorStop(0, '#38bdf8'); g.addColorStop(0.65, '#bae6fd'); g.addColorStop(1, '#fef9c3');
+    ctx.fillStyle = g; ctx.fillRect(0, 0, 1080, 1530);
+    ctx.fillStyle = '#fde047'; ctx.beginPath(); ctx.arc(880, 250, 90, 0, Math.PI * 2); ctx.fill();
+    ctx.fillStyle = '#4ade80'; ctx.beginPath(); ctx.arc(260, 1550, 520, Math.PI, 0); ctx.fill();
+    ctx.fillStyle = '#22c55e'; ctx.beginPath(); ctx.arc(860, 1560, 480, Math.PI, 0); ctx.fill();
+    ctx.fillStyle = '#16a34a'; ctx.fillRect(0, 1510, 1080, 410);
+    ctx.fillStyle = '#d97706'; ctx.fillRect(0, 1580, 1080, 340);
   }}
 }}
 
 window.renderFrame = function(frameIndex) {{
   const t = frameIndex / 30;
   let sc = SCENES[0] || {{
-    start: 0, end: TOTAL_DUR, setting: 'classroom', camera: 'medium_push',
-    hero_role: 'teacher', hero_pose: 'explaining', hero_expr: 'happy',
-    hero_speaking: true, prop_in_hand: 'none', secondary_character: 'none'
+    start: 0, end: TOTAL_DUR, setting: 'kerala_village', shot_type: 'two_shot_closeup',
+    camera_motion: 'push_in', hero_role: 'young_man', hero_pose: 'talking_gesture',
+    hero_expr: 'happy', hero_speaking: true, prop_in_hand: 'none', secondary_role: 'none'
   }};
   for (let i = 0; i < SCENES.length; i++) {{
     if (t >= SCENES[i].start && t <= SCENES[i].end + 0.05) {{
@@ -534,61 +744,51 @@ window.renderFrame = function(frameIndex) {{
   const dur = Math.max(0.5, (sc.end || TOTAL_DUR) - (sc.start || 0));
   const localP = clamp((t - (sc.start || 0)) / dur, 0, 1);
 
-  ctx.save();
-  // Smooth camera zoom/pan per scene so every frame has cinematic life
-  let zoom = 1.0, panX = 0, panY = 0;
-  if (sc.camera === 'medium_push') {{
-    zoom = lerp(1.0, 1.08, easeInOut(localP));
-    panY = lerp(0, -40, easeInOut(localP));
-  }} else if (sc.camera === 'close_hero') {{
-    zoom = lerp(1.12, 1.22, easeInOut(localP));
-    panY = -90;
-  }} else if (sc.camera === 'pan_left_to_right') {{
-    zoom = 1.05;
-    panX = lerp(35, -35, easeInOut(localP));
+  if (sc.shot_type === 'hands_insert') {{
+    drawHandsInsertScene(sc.prop_in_hand, t);
+    return;
   }}
 
-  ctx.translate(540 + panX, 960 + panY);
+  ctx.save();
+  let baseZoom = 1.0, basePanY = 0;
+  if (sc.shot_type === 'two_shot_closeup') {{ baseZoom = 1.38; basePanY = 230; }}
+  else if (sc.shot_type === 'reaction_closeup') {{ baseZoom = 1.68; basePanY = 410; }}
+
+  let motionZoom = 0, motionPanX = 0;
+  if (sc.camera_motion === 'push_in') motionZoom = lerp(0, 0.09, easeInOut(localP));
+  else if (sc.camera_motion === 'pull_out') motionZoom = lerp(0.09, 0, easeInOut(localP));
+  else if (sc.camera_motion === 'pan_right') motionPanX = lerp(35, -35, easeInOut(localP));
+
+  const zoom = baseZoom + motionZoom;
+  ctx.translate(540 + motionPanX, 960 + basePanY);
   ctx.scale(zoom, zoom);
   ctx.translate(-540, -960);
 
   drawBackground(sc.setting, t);
 
-  // Secondary characters (grounded on floor y=1530)
-  if (sc.secondary_character === 'students') {{
-    drawCharacter({{ x: 240, y: 1560, scale: 0.92, role: 'boy', pose: 'neutral', expr: sc.secondary_expr || 'curious', speaking: false, prop: 'none', t, facing: 1 }});
-    drawCharacter({{ x: 840, y: 1560, scale: 0.92, role: 'woman', pose: 'neutral', expr: sc.secondary_expr || 'curious', speaking: false, prop: 'none', t: t + 0.7, facing: -1 }});
-  }} else if (sc.secondary_character && sc.secondary_character !== 'none') {{
-    drawCharacter({{ x: 790, y: 1540, scale: 1.05, role: sc.secondary_character, pose: 'neutral', expr: sc.secondary_expr || 'happy', speaking: false, prop: 'none', t: t + 0.5, facing: -1 }});
+  const hasSecond = (sc.secondary_role && sc.secondary_role !== 'none');
+  if (hasSecond && sc.shot_type !== 'reaction_closeup') {{
+    drawKeralaPuppet({{
+      x: 760, y: 1555, scale: 1.18, role: sc.secondary_role, pose: 'talking_gesture',
+      expr: sc.secondary_expr || 'happy', speaking: Boolean(sc.secondary_speaking),
+      prop: 'none', t: t + 0.4, facing: -1
+    }});
   }}
 
-  // Hero character (grounded at y=1535, center-left when secondary character is present)
-  const heroX = (sc.secondary_character && sc.secondary_character !== 'none' && sc.secondary_character !== 'students') ? 340 : 510;
-  drawCharacter({{
-    x: heroX,
-    y: 1535,
-    scale: 1.25,
-    role: sc.hero_role || 'teacher',
-    pose: sc.hero_pose || 'explaining',
-    expr: sc.hero_expr || 'happy',
-    speaking: Boolean(sc.hero_speaking),
-    prop: sc.prop_in_hand || 'none',
-    t,
-    facing: 1
+  const heroX = (hasSecond && sc.shot_type !== 'reaction_closeup') ? 320 : 520;
+  drawKeralaPuppet({{
+    x: heroX, y: 1555, scale: 1.24, role: sc.hero_role || 'young_man',
+    pose: sc.hero_pose || 'talking_gesture', expr: sc.hero_expr || 'happy',
+    speaking: Boolean(sc.hero_speaking), prop: sc.prop_in_hand || 'none', t, facing: 1
   }});
 
-  // Clean symbol badge above hero if specified
   if (sc.symbol_badge) {{
     const bob = Math.sin(t * 5) * 8;
-    ctx.fillStyle = '#ffffff';
-    ctx.strokeStyle = '#0f172a';
-    ctx.lineWidth = 5;
-    ctx.beginPath(); ctx.arc(heroX + 130, 820 + bob, 48, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-    ctx.fillStyle = '#0f172a';
-    ctx.font = 'bold 42px sans-serif';
-    ctx.textAlign = 'center';
-    ctx.textBaseline = 'middle';
-    ctx.fillText(sc.symbol_badge, heroX + 130, 822 + bob);
+    ctx.fillStyle = '#ffffff'; ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 5;
+    ctx.beginPath(); ctx.arc(heroX + 135, 860 + bob, 48, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
+    ctx.fillStyle = '#dc2626'; ctx.font = 'bold 44px sans-serif';
+    ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText(sc.symbol_badge, heroX + 135, 862 + bob);
   }}
 
   ctx.restore();
@@ -656,7 +856,7 @@ console.log(`Rendered ${totalFrames} 2D frames successfully.`);
         f.write(render_mjs.strip())
 
 
-async def build_video_from_story(story_text, custom_audio_path=None, style="kurzgesagt"):
+async def build_video_from_story(story_text, custom_audio_path=None, style="ricks-clips"):
     if os.path.exists(PROJECT_DIR):
         shutil.rmtree(PROJECT_DIR)
     os.makedirs(PROJECT_DIR, exist_ok=True)
@@ -670,11 +870,15 @@ async def build_video_from_story(story_text, custom_audio_path=None, style="kurz
     else:
         voice_full, scenes_timing, total_dur = await generate_sentence_audios(story_text, PROJECT_DIR)
 
+    # Route to Rick's Clips Remotion Studio if selected
+    if style == "ricks-clips":
+        return await build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur)
+
     total_frames = max(60, int(round(total_dur * 30)))
 
-    send_tg_message(f"🎨 '{style}' 2D ആനിമേഷൻ സീനുകളും ക്യാരക്ടറുകളും തയ്യാറാക്കുന്നു...")
+    send_tg_message(f"🎨 '{style}' 2D ആനിമേഷൻ സീനുകളും ഷോട്ട് ആംഗിളുകളും തയ്യാറാക്കുന്നു...")
     scenes_data = plan_scenes_json(story_text, scenes_timing, style)
-    html_code = build_connected_2d_html(scenes_data, total_dur, style=style)
+    html_code = build_kerala_puppet_html(scenes_data, total_dur, style=style)
     with open(os.path.join(PROJECT_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_code)
 
@@ -682,28 +886,7 @@ async def build_video_from_story(story_text, custom_audio_path=None, style="kurz
     send_tg_message(f"🎬 {total_frames} 2D ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു (ഏകദേശം 1-2 മിനിറ്റ്)...")
     run_cmd(f"node render_2d.mjs {total_frames}", cwd=PROJECT_DIR)
 
-    sfx_pop = os.path.join(SKILLS_DIR, "kit", "public", "sfx", "pop.wav")
-    if not os.path.exists(sfx_pop):
-        for r, _, files in os.walk(SKILLS_DIR):
-            if "pop.wav" in files:
-                sfx_pop = os.path.join(r, "pop.wav")
-                break
-
     final_audio = voice_full
-    if os.path.exists(sfx_pop) and len(scenes_timing) > 1:
-        mixed_audio = os.path.join(PROJECT_DIR, "final_audio.m4a")
-        delays = "|".join([str(int(s["start"] * 1000)) for s in scenes_timing[1:]])
-        if delays:
-            try:
-                run_cmd(
-                    f'ffmpeg -y -i "{voice_full}" -i "{sfx_pop}" '
-                    f'-filter_complex "[1:a]volume=0.25,adelay={delays}[sfx];[0:a][sfx]amix=inputs=2:duration=first:dropout_transition=0[out]" '
-                    f'-map "[out]" -c:a aac -b:a 192k "{mixed_audio}"'
-                )
-                final_audio = mixed_audio
-            except Exception as e:
-                print("SFX mix skipped:", e)
-
     run_cmd(
         f'ffmpeg -y -framerate 30 -i "{PROJECT_DIR}/frames/f%04d.jpg" -i "{final_audio}" '
         f'-c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
