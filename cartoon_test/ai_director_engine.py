@@ -46,7 +46,7 @@ def call_gemini_text(prompt, expect_json=False):
     if not keys:
         raise RuntimeError("No GEMINI_API_KEY found in environment!")
 
-    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
+    models = ["gemini-3.5-flash-lite", "gemini-3.5-flash", "gemini-2.5-pro"]
     errors = []
 
     for attempt in range(2):
@@ -140,7 +140,6 @@ def story_hash(text):
 
 
 async def generate_sentence_audios(story_text, work_dir):
-    """Uses cached voiceover & timing if the exact story was already generated earlier."""
     h = story_hash(story_text)
     story_cache = os.path.join(CACHE_DIR, f"audio_{h}")
     cached_mp3 = os.path.join(story_cache, "voice_full.mp3")
@@ -192,13 +191,26 @@ async def generate_sentence_audios(story_text, work_dir):
 
 def extract_json_obj(raw_text):
     m = re.search(r"```(?:json)?\s*\n(.*?)```", raw_text, re.DOTALL)
-    if m:
-        return json.loads(m.group(1).strip())
-    return json.loads(raw_text.strip())
+    txt = m.group(1).strip() if m else raw_text.strip()
+    return json.loads(txt, strict=False)
+
+
+def parse_file_blocks(raw_text):
+    """Parse ===FILE: name=== ... ===END=== blocks safely without JSON newline escaping issues."""
+    files = {}
+    pattern = re.compile(r"===FILE:\s*([a-zA-Z0-9_.-]+)===\s*\n(.*?)\n===END===", re.DOTALL)
+    for m in pattern.finditer(raw_text):
+        fname = m.group(1).strip()
+        content = m.group(2).strip()
+        # Strip accidental markdown code fences inside block
+        content = re.sub(r"^```[a-zA-Z]*\n", "", content)
+        content = re.sub(r"\n```$", "", content)
+        files[fname] = content.strip()
+    return files
 
 
 # ==============================================================================
-# ENGINE A: RICK'S CLIPS (Remotion + TSX + Cache + Auto-TypeCheck)
+# ENGINE A: RICK'S CLIPS (Remotion + TSX + Test Mode + File-Block Parser)
 # ==============================================================================
 def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
     root_tsx_path = os.path.join(ricks_code_dir, "src", "Root.tsx")
@@ -206,7 +218,6 @@ def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
         with open(root_tsx_path, "r", encoding="utf-8") as f:
             root_code = f.read()
 
-        # Point whichever video folder Root.tsx imports to 03_malayalam_short
         root_code = re.sub(r"\./videos/[^/\"']+", "./videos/03_malayalam_short", root_code)
         root_code = re.sub(
             r"durationInFrames=\{[^}]+\}",
@@ -236,7 +247,7 @@ def check_typescript_errors(ricks_code_dir):
     return ""
 
 
-async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur, force_fresh=False):
+async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur, force_fresh=False, test_mode=False):
     if not os.path.exists(RICKS_CODE_DIR):
         raise RuntimeError(f"ricks-clips not extracted at {RICKS_CODE_DIR}. Please upload ricks-clips.skill and run Unzip workflow!")
 
@@ -257,53 +268,66 @@ async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_d
     h = story_hash(story_text)
     tsx_cache_file = os.path.join(CACHE_DIR, f"ricks_{h}.json")
 
-    files_map = None
-    if not force_fresh and os.path.exists(tsx_cache_file):
-        print(f"CACHE HIT for Rick's Clips TSX ({h})! Zero Gemini API tokens used.")
-        send_tg_message("⚡ സേവ് ചെയ്ത Rick's Clips സീനുകൾ ഉപയോഗിക്കുന്നു (API ക്വാട്ട ലാഭിച്ചു)...")
-        with open(tsx_cache_file, "r", encoding="utf-8") as f:
-            files_map = json.load(f)
-        for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx"]:
-            if fname in files_map:
-                with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
-                    f.write(files_map[fname])
+    if test_mode:
+        # 0 Gemini API calls: use clean 02_mritak baseline patched to exact audio length
         patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
-        if check_typescript_errors(RICKS_CODE_DIR):
-            files_map = None  # Re-generate if cached TSX has an error
+    else:
+        files_map = None
+        if not force_fresh and os.path.exists(tsx_cache_file):
+            print(f"CACHE HIT for Rick's Clips TSX ({h})! Zero Gemini API tokens used.")
+            send_tg_message("⚡ സേവ് ചെയ്ത Rick's Clips സീനുകൾ ഉപയോഗിക്കുന്നു (API ക്വാട്ട ലാഭിച്ചു)...")
+            with open(tsx_cache_file, "r", encoding="utf-8") as f:
+                files_map = json.load(f)
+            for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx"]:
+                if fname in files_map:
+                    with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
+                        f.write(files_map[fname])
+            patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
+            if check_typescript_errors(RICKS_CODE_DIR):
+                files_map = None
 
-    if not files_map:
-        ref_files = {}
-        for rel in [
-            "src/videos/02_mritak/timeline.ts",
-            "src/videos/02_mritak/stage.ts",
-            "src/videos/02_mritak/takes.ts",
-            "src/videos/02_mritak/set.tsx",
-            "src/engine/chars_full/rig.tsx",
-            "src/engine/chars/rig.tsx",
-            "../library/characters/CHARACTERS.md",
-            "../library/environments/ENVIRONMENTS.md",
-            "../references/04_SHAPE_GUIDE.md"
-        ]:
-            p = os.path.join(RICKS_CODE_DIR, rel)
-            if os.path.exists(p):
-                with open(p, "r", encoding="utf-8") as f:
-                    ref_files[rel] = f.read()[:3800]
+        if not files_map:
+            ref_files = {}
+            for rel in [
+                "src/videos/02_mritak/timeline.ts",
+                "src/videos/02_mritak/stage.ts",
+                "src/videos/02_mritak/takes.ts",
+                "src/videos/02_mritak/set.tsx",
+                "src/engine/chars_full/rig.tsx",
+                "../library/characters/CHARACTERS.md",
+                "../library/environments/ENVIRONMENTS.md"
+            ]:
+                p = os.path.join(RICKS_CODE_DIR, rel)
+                if os.path.exists(p):
+                    with open(p, "r", encoding="utf-8") as f:
+                        ref_files[rel] = f.read()[:3500]
 
-        base_prompt = f"""
+            base_prompt = f"""
 You are a Lead Remotion TypeScript/TSX Director in the `ricks-clips` engine (`src/videos/03_malayalam_short/`).
-Keep `look.ts` and `sfx.ts` untouched, and write complete, error-free replacement files for ONLY: `"timeline.ts"`, `"stage.ts"`, `"takes.ts"`, `"set.tsx"` that visually depict the EXACT Malayalam story below!
+Keep `look.ts` and `sfx.ts` untouched, and write complete, error-free replacement files for ONLY: `timeline.ts`, `stage.ts`, `takes.ts`, `set.tsx` that visually depict the EXACT Malayalam story below!
 
-### STORY-ACCURACY & VISUAL RULES:
-1. **NO DEMO/TEST CONTENT:** Completely replace the grocery store / "this is a test" scene! Set `captions` / `phrases` text to empty (`[]`) so no English text appears on screen.
-2. **EXACT SETTING & PROPS FROM THE MALAYALAM STORY:**
-   - Read every sentence in `SCENES_TIMING` carefully.
-   - If the story is in a **classroom** ("ക്ലാസ്സിൽ"), build an indoor classroom environment in `set.tsx` (warm cream walls, floor, green/black chalkboard on the back wall, teacher's wooden desk in front, classroom lighting—NOT an outdoor street or grocery store!).
-   - If a character **holds up a half-filled glass of water** ("മേശപ്പുറത്തിരുന്ന, പകുതി വെള്ളം നിറച്ച ഒരു ഗ്ലാസ് കയ്യിലെടുത്തു ഉയർത്തിപ്പിടിച്ചു"), build a clear 3D glass cylinder with translucent blue water (`height = 50%`) and attach/position it directly at the character's raised hand (`pose` raising the arm up during that timestamp!), and animate the arm lifting it from the desk!
-   - Include students / secondary characters sitting or watching when mentioned ("ക്ലാസ്സിലുണ്ടായിരുന്നവരെല്ലാം").
-3. **TYPESCRIPT STRICTNESS:**
-   - Keep the exact module exports, function signatures, and imports used in `02_mritak` and `rig.tsx` so `tsc --noEmit` passes with ZERO errors!
-   - Total frames = `{total_frames}` (`{total_dur}` seconds at 30 fps). Ensure `timeline.ts` and `takes.ts` span `0` to `{total_frames}`.
-4. Return ONLY a valid JSON object with keys: `"timeline.ts"`, `"stage.ts"`, `"takes.ts"`, `"set.tsx"`.
+### OUTPUT FORMAT (MANDATORY — DO NOT USE JSON):
+Output each file wrapped in exact markers like this:
+===FILE: timeline.ts===
+// TypeScript code here
+===END===
+
+===FILE: stage.ts===
+// TypeScript code here
+===END===
+
+===FILE: takes.ts===
+// TypeScript code here
+===END===
+
+===FILE: set.tsx===
+// TSX code here
+===END===
+
+### VISUAL & TYPESCRIPT RULES:
+1. Completely replace the demo/test scene! Leave captions/phrases empty so no English text appears on screen.
+2. Match the exact setting and actions in `SCENES_TIMING` (e.g. indoor classroom with chalkboard & desk if in a classroom; character raising arm holding a half-filled glass of water when described).
+3. Preserve exact imports, exports, and TypeScript types from `02_mritak` so `tsc --noEmit` passes with ZERO errors! Total frames = `{total_frames}` (`{total_dur}` seconds at 30 fps).
 
 ### MALAYALAM STORY & EXACT TIMINGS:
 {json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
@@ -311,35 +335,35 @@ Keep `look.ts` and `sfx.ts` untouched, and write complete, error-free replacemen
 ### ENGINE & REFERENCE FILES:
 {json.dumps(ref_files, ensure_ascii=False)}
 """
-        send_tg_message("🎬 കഥയ്ക്കനുസരിച്ചുള്ള ക്ലാസ്സ്‌റൂം / സീനുകളും പ്രോപ്സുകളും Rick's Clips-ൽ നിർമ്മിക്കുന്നു...")
+            send_tg_message("🎬 കഥയ്ക്കനുസരിച്ചുള്ള സീനുകളും പ്രോപ്സുകളും Rick's Clips-ൽ നിർമ്മിക്കുന്നു...")
 
-        current_prompt = base_prompt
-        for attempt in range(3):
-            raw = call_gemini_text(current_prompt, expect_json=True)
-            files_map = extract_json_obj(raw)
+            current_prompt = base_prompt
+            for attempt in range(3):
+                raw = call_gemini_text(current_prompt, expect_json=False)
+                files_map = parse_file_blocks(raw)
 
-            for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx"]:
-                if fname in files_map and isinstance(files_map[fname], str) and len(files_map[fname]) > 20:
-                    with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
-                        f.write(files_map[fname])
+                for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx"]:
+                    if fname in files_map and len(files_map[fname]) > 20:
+                        with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
+                            f.write(files_map[fname])
 
-            patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
-            ts_err = check_typescript_errors(RICKS_CODE_DIR)
-            if not ts_err:
-                print(f"TypeScript check passed cleanly on attempt {attempt + 1}!")
-                with open(tsx_cache_file, "w", encoding="utf-8") as f:
-                    json.dump(files_map, f, ensure_ascii=False)
-                break
+                patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
+                ts_err = check_typescript_errors(RICKS_CODE_DIR)
+                if not ts_err and len(files_map) >= 3:
+                    print(f"TypeScript check passed cleanly on attempt {attempt + 1}!")
+                    with open(tsx_cache_file, "w", encoding="utf-8") as f:
+                        json.dump(files_map, f, ensure_ascii=False)
+                    break
 
-            print(f"Attempt {attempt + 1} TypeScript errors:\n{ts_err}")
-            if attempt == 2:
-                raise RuntimeError(f"Remotion TSX compilation failed after 3 attempts:\n{ts_err[:800]}")
+                print(f"Attempt {attempt + 1} TypeScript errors:\n{ts_err}")
+                if attempt == 2:
+                    raise RuntimeError(f"Remotion TSX compilation failed after 3 attempts:\n{ts_err[:800]}")
 
-            current_prompt = (
-                f"{base_prompt}\n\n"
-                f"### PREVIOUS ATTEMPT HAD TYPESCRIPT ERRORS — FIX ALL OF THESE:\n{ts_err}\n"
-                "Return the corrected full JSON object with the 4 files."
-            )
+                current_prompt = (
+                    f"{base_prompt}\n\n"
+                    f"### PREVIOUS ATTEMPT HAD TYPESCRIPT ERRORS — FIX ALL OF THESE:\n{ts_err}\n"
+                    "Return all 4 files using ===FILE: name=== ... ===END=== markers."
+                )
 
     root_tsx_path = os.path.join(RICKS_CODE_DIR, "src", "Root.tsx")
     comp_match = re.search(r'id=["\']([^"\']+)["\']', open(root_tsx_path, encoding="utf-8").read())
@@ -361,17 +385,50 @@ Keep `look.ts` and `sfx.ts` untouched, and write complete, error-free replacemen
         f'-map 0:v:0 -map 1:a:0 -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
     )
 
+    tag = "🧪 TEST" if test_mode else "🎬"
     send_video_for_approval(
         OUTPUT_VIDEO,
-        "🎬 Rick's Clips (കഥയ്ക്കനുസരിച്ച് നിർമ്മിച്ചത്) പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
+        f"{tag} Rick's Clips പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
     )
     return OUTPUT_VIDEO
 
 
 # ==============================================================================
-# ENGINE B: KERALA PUPPET 2D & MULTI-STYLE CANVAS ENGINE (With Scene Cache)
+# ENGINE B: KERALA PUPPET 2D & MULTI-STYLE CANVAS ENGINE (With Test Mode & Cache)
 # ==============================================================================
-def plan_scenes_json(story_text, scenes_timing, style, force_fresh=False):
+def build_default_test_scenes(scenes_timing):
+    """Zero-API fallback scene plan for /test mode using Edge-TTS timing."""
+    presets = [
+        ("classroom", "two_shot_closeup", "push_in", "young_man", "talking_gesture", "happy", True, "none", "school_boy", "happy", False, ""),
+        ("classroom", "two_shot_closeup", "push_in", "young_man", "holding_prop", "serious", True, "water_glass", "school_boy", "surprised", False, ""),
+        ("classroom", "reaction_closeup", "gentle_float", "school_boy", "thinking_chin", "surprised", False, "none", "none", "happy", False, "?")
+    ]
+    scenes = []
+    for i, st in enumerate(scenes_timing):
+        p = presets[i % len(presets)]
+        scenes.append({
+            "start": st["start"],
+            "end": st["end"],
+            "setting": p[0],
+            "shot_type": p[1],
+            "camera_motion": p[2],
+            "hero_role": p[3],
+            "hero_pose": p[4],
+            "hero_expr": p[5],
+            "hero_speaking": p[6],
+            "prop_in_hand": p[7],
+            "secondary_role": p[8],
+            "secondary_expr": p[9],
+            "secondary_speaking": p[10],
+            "symbol_badge": p[11]
+        })
+    return scenes
+
+
+def plan_scenes_json(story_text, scenes_timing, style, force_fresh=False, test_mode=False):
+    if test_mode:
+        return build_default_test_scenes(scenes_timing)
+
     h = story_hash(story_text)
     scene_cache_file = os.path.join(CACHE_DIR, f"scenes2d_{h}.json")
     if not force_fresh and os.path.exists(scene_cache_file):
@@ -949,7 +1006,7 @@ console.log(`Rendered ${totalFrames} 2D frames successfully.`);
         f.write(render_mjs.strip())
 
 
-async def build_video_from_story(story_text, custom_audio_path=None, style="ricks-clips"):
+async def build_video_from_story(story_text, custom_audio_path=None, style="ricks-clips", test_mode=False):
     force_fresh = False
     if story_text.lower().startswith("fresh:"):
         force_fresh = True
@@ -967,23 +1024,26 @@ async def build_video_from_story(story_text, custom_audio_path=None, style="rick
     else:
         voice_full, scenes_timing, total_dur, was_cached = await generate_sentence_audios(story_text, PROJECT_DIR)
         if was_cached:
-            send_tg_message("⚡ സേവ് ചെയ്ത മലയാളം ഓഡിയോ ഉപയോഗിക്കുന്നു (TTS വീണ്ടും ഉണ്ടാക്കിയില്ല)...")
+            send_tg_message("⚡ സേവ് ചെയ്ത മലയാളം ഓഡിയോ ഉപയോഗിക്കുന്നു...")
         else:
-            send_tg_message(f"🎙️ മലയാളം വോയിസ്ഓവറും സീൻ ടൈമിംഗും തയ്യാറാക്കി (Style: {style})...")
+            send_tg_message(f"🎙️ മലയാളം വോയിസ്ഓവർ തയ്യാറാക്കി (Style: {style})...")
 
     if style == "ricks-clips":
-        return await build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur, force_fresh=force_fresh)
+        return await build_ricks_clips_video(
+            story_text, voice_full, scenes_timing, total_dur,
+            force_fresh=force_fresh, test_mode=test_mode
+        )
 
     total_frames = max(60, int(round(total_dur * 30)))
 
-    send_tg_message(f"🎨 '{style}' 2D ആനിമേഷൻ സീനുകളും ഷോട്ട് ആംഗിളുകളും തയ്യാറാക്കുന്നു...")
-    scenes_data = plan_scenes_json(story_text, scenes_timing, style, force_fresh=force_fresh)
+    send_tg_message(f"🎨 '{style}' 2D ആനിമേഷൻ സീനുകൾ തയ്യാറാക്കുന്നു...")
+    scenes_data = plan_scenes_json(story_text, scenes_timing, style, force_fresh=force_fresh, test_mode=test_mode)
     html_code = build_kerala_puppet_html(scenes_data, total_dur, style=style)
     with open(os.path.join(PROJECT_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_code)
 
     build_render_script(PROJECT_DIR)
-    send_tg_message(f"🎬 {total_frames} 2D ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു (ഏകദേശം 1-2 മിനിറ്റ്)...")
+    send_tg_message(f"🎬 {total_frames} 2D ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു...")
     run_cmd(f"node render_2d.mjs {total_frames}", cwd=PROJECT_DIR)
 
     final_audio = voice_full
@@ -992,8 +1052,9 @@ async def build_video_from_story(story_text, custom_audio_path=None, style="rick
         f'-c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
     )
 
+    tag = "🧪 TEST" if test_mode else "🎬"
     send_video_for_approval(
         OUTPUT_VIDEO,
-        f"🎬 2D ആനിമേഷൻ പ്രിവ്യൂ ({style}) തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
+        f"{tag} 2D ആനിമേഷൻ പ്രിവ്യൂ ({style}) തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
     )
     return OUTPUT_VIDEO
