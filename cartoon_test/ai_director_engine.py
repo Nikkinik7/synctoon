@@ -20,11 +20,10 @@ TG_BASE = "https://api.telegram.org/bot" + BOT_TOKEN
 
 RICKS_DIR = os.environ.get("RICKS_DIR", "cartoon_test/ricks-clips")
 CODE_DIR = os.path.join(RICKS_DIR, "code")
-STORY_ID = "03_malayalam_short"
+STORY_ID = "03_malayalam_short"                       # the folder the engine renders
 STORY_DIR = os.path.join(CODE_DIR, "src", "videos", STORY_ID)
-# Use 02_mritak (engine v3) as base because stage.ts & takes.ts follow engine v3!
-BASE_STORY_DIR = os.path.join(CODE_DIR, "src", "videos", "02_mritak")
-VOICE_REL = "malayalam/voice.wav"
+BASE_STORY_DIR = os.path.join(CODE_DIR, "src", "videos", "01_example")   # clean template
+VOICE_REL = "malayalam/voice.wav"                     # path inside public/ (used by set.tsx AUDIO)
 OUTPUT_VIDEO = "cartoon_test/preview_output.mp4"
 PROJECT_DIR = "cartoon_test/active_2d_short"
 WORK_DIR = "cartoon_test/work"
@@ -32,7 +31,7 @@ CACHE_DIR = "cartoon_test/cache"
 CACHE_VERSION = "v3"
 VOICE = "ml-IN-MidhunNeural"
 FPS = 30
-TG_MAX_VIDEO_BYTES = 49 * 1024 * 1024
+TG_MAX_VIDEO_BYTES = 49 * 1024 * 1024                 # Telegram bot upload limit is 50 MB
 
 GEMINI_MODELS = [m.strip() for m in os.environ.get(
     "GEMINI_MODELS", "gemini-2.5-pro,gemini-2.5-flash").split(",") if m.strip()]
@@ -45,6 +44,7 @@ os.makedirs(CACHE_DIR, exist_ok=True)
 # SMALL HELPERS
 # ----------------------------------------------------------------------------
 def engine_env():
+    """Environment for every npx call. The engine picks the story ONLY through VIDEO."""
     env = dict(os.environ)
     env["VIDEO"] = STORY_ID
     env["REMOTION_LOOK"] = "lite"
@@ -135,6 +135,7 @@ def gemini_text(prompt, json_mode=False):
 
 
 def call_gemini_text(prompt, expect_json=False):
+    """Name the controller imports."""
     return gemini_text(prompt, json_mode=expect_json)
 
 
@@ -160,6 +161,8 @@ def script_from_idea(idea):
 
 
 def romanize_sentences(sentences):
+    """Malayalam -> Manglish (Latin). One Latin token per Malayalam token, same count.
+    Captions must be Latin for the kit's caption gate, so this is required."""
     token_lists = [s.split() for s in sentences]
     expected = [len(t) for t in token_lists]
     payload = json.dumps(token_lists, ensure_ascii=False)
@@ -239,7 +242,7 @@ def tg_answer_callback(cq_id):
 
 
 # ----------------------------------------------------------------------------
-# VOICE + TIMING
+# VOICE + TIMING (sentence = one beat; word times from edge-tts when they line up)
 # ----------------------------------------------------------------------------
 async def tts_clip(text, out_mp3):
     comm = edge_tts.Communicate(text, VOICE, rate="+0%")
@@ -253,27 +256,24 @@ async def tts_clip(text, out_mp3):
     return events
 
 
+DEFAULT_SETTINGS = ["kerala_village", "classroom", "tea_shop", "ocean_beach",
+                    "sky_clouds", "home_interior", "rainy_evening", "wedding_stage"]
+
+
 def default_scenes(scenes_timing):
-    """Test-mode scene plan with characters & props."""
-    presets = [
-        ("classroom", "two_shot_closeup", "push_in", "young_man", "talking_gesture", "happy", True, "none", "school_boy", "happy", False, ""),
-        ("classroom", "two_shot_closeup", "push_in", "young_man", "holding_prop", "serious", True, "water_glass", "school_boy", "surprised", False, ""),
-        ("kerala_village", "wide_scene", "gentle_float", "young_man", "happy_wave", "happy", True, "none", "elder_man", "happy", False, "!")
-    ]
+    """No-Gemini scene plan for test mode."""
     out = []
     for i, st in enumerate(scenes_timing):
-        p = presets[i % len(presets)]
-        out.append({
-            "setting": p[0], "shot_type": p[1], "camera_motion": p[2],
-            "hero_role": p[3], "hero_pose": p[4], "hero_expr": p[5], "hero_speaking": p[6],
-            "prop_in_hand": p[7], "secondary_role": p[8], "secondary_expr": p[9],
-            "secondary_speaking": p[10], "symbol_badge": p[11],
-            "start": st["start"], "end": st["end"]
-        })
+        out.append({"setting": DEFAULT_SETTINGS[i % len(DEFAULT_SETTINGS)], "shot_type": "wide_scene",
+                    "camera_motion": "gentle_float", "hero_role": "young_man", "hero_pose": "talking_gesture",
+                    "hero_expr": "happy", "hero_speaking": True, "prop_in_hand": "none",
+                    "secondary_role": "none", "secondary_expr": "happy", "secondary_speaking": False,
+                    "symbol_badge": "", "start": st["start"], "end": st["end"]})
     return out
 
 
 def beats_from_duration(sentences, total, romanized=None):
+    """Spread known total duration over sentences by length (for a user's own audio)."""
     weights = [max(1, len(s)) for s in sentences]
     wsum = float(sum(weights))
     beats, t = [], 0.0
@@ -305,7 +305,7 @@ async def build_voice_and_beats(sentences, romanized, work_dir):
             tokens = sent.split()
             if len(events) == len(tokens):
                 spans = [(s, min(s + d, dur)) for s, d in events]
-            else:
+            else:  # fallback: split the sentence by character length
                 weights = [max(1, len(tok)) for tok in tokens]
                 total_w = float(sum(weights))
                 spans, acc = [], 0.0
@@ -324,7 +324,7 @@ async def build_voice_and_beats(sentences, romanized, work_dir):
 
 
 # ----------------------------------------------------------------------------
-# GENERATED ENGINE FILES
+# GENERATED ENGINE FILES (deterministic parts written by code, not by Gemini)
 # ----------------------------------------------------------------------------
 def timeline_ts(beats, voice_end):
     words, caps = [], []
@@ -337,7 +337,7 @@ def timeline_ts(beats, voice_end):
         last = len(words) - 1
         i = first
         while i <= last:
-            j = min(i + 2, last)
+            j = min(i + 2, last)           # 1 to 3 words per caption, never across beats
             caps.append([i, j])
             i = j + 1
     total = int(math.ceil(voice_end * FPS))
@@ -373,6 +373,7 @@ def read_text(path, limit=None):
 
 
 def base_context():
+    """FULL text of the engine files the model must match. No truncation: cut-off types cause TS errors."""
     rels = [
         "src/engine/core/clock.ts",
         "src/engine/core/staging.ts",
@@ -386,7 +387,6 @@ def base_context():
     examples = [
         "src/videos/02_mritak/stage.ts",
         "src/videos/02_mritak/takes.ts",
-        "src/videos/02_mritak/set.tsx",
         "src/videos/01_example/set.tsx",
         "src/videos/01_example/stage.ts",
     ]
@@ -422,14 +422,15 @@ Each beat name is exactly the key you must use. Beat text is the Malayalam sente
 
 ## HARD RULES
 1. Build the scene that the Malayalam beat texts describe: the setting, the people, the props and their actions. Invent details that follow the story; no English text in the scene.
-2. stage.ts: export TOTAL, shotAt, stage and type Stage exactly as in the example (02_mritak/stage.ts). stage(f) must return a valid Stage for every frame 0..TOTAL-1 with a default case, and ALWAYS include at least 1-2 visible characters in `cast` standing on the floor (`y: 0`, `z` around `0` to `-2`) facing the camera! Switch on shotAt(f).name, using ONLY the beat names listed above.
+2. stage.ts: export TOTAL, shotAt, stage and type Stage exactly as in the example. stage(f) must return a valid Stage for every frame 0..TOTAL-1 with a default case. Switch on shotAt(f).name, using ONLY the beat names listed above.
 3. Timing: import SHOT_REAL from './timeline' and use numbers from it (for example SHOT_REAL['b03'] + 0.5). Do NOT use the T() or W() helpers from core/clock: they match words by Latin letters and cannot find Malayalam words.
 4. takes.ts: export PROPS, TAKES, KICKS, WHIPS, FLASHES with the same shapes as the 02_mritak example. Use the beat names above. Every shot must frame the subject with the face inside the frame, no camera inside geometry.
-5. set.tsx: export useSetData, SetBefore and SetAfter with the same signatures as the 02_mritak/set.tsx and 01_example/set.tsx. Do NOT export AUDIO; the bot adds it. Build props with standard Three.js JSX (group, mesh, boxGeometry, cylinderGeometry, planeGeometry, sphereGeometry, meshStandardMaterial), or reuse the india kit if the story is set in India.
+5. set.tsx: export useSetData, SetBefore and SetAfter with the same signatures as the 01_example set. Do NOT export AUDIO; the bot adds it. Build props with standard Three.js JSX (group, mesh, boxGeometry, cylinderGeometry, planeGeometry, sphereGeometry, meshStandardMaterial), or reuse the india kit if the story is set in India.
 6. Use ONLY identifiers that exist in the source below (character ids like 'lalbihari', 'chacha', 'gramin1'... from charparts; Expr/ActName/Who strings from staging.ts and charparts.ts). Check each one.
 7. Nothing in these files may be an English demo leftover.
+8. The code must pass `tsc` with the project tsconfig (strict is off).
 
-## SOURCE (full text of the engine and working examples)
+## SOURCE (full text of the engine and two working examples)
 <<CONTEXT>>
 """
 
@@ -453,8 +454,7 @@ def write_story_workspace(beats, voice_wav, timeline, files):
     if os.path.exists(STORY_DIR):
         shutil.rmtree(STORY_DIR)
     shutil.copytree(BASE_STORY_DIR, STORY_DIR)
-    # Remove any old source/ subfolder from 02_mritak so stale files don't confuse anything
-    shutil.rmtree(os.path.join(STORY_DIR, "source"), ignore_errors=True)
+    # the template's solids/look/tsconfig/ENGINE stay; the story files below replace the demo ones
     with open(os.path.join(STORY_DIR, "timeline.ts"), "w", encoding="utf-8") as f:
         f.write(timeline)
     with open(os.path.join(STORY_DIR, "sfx.ts"), "w", encoding="utf-8") as f:
@@ -472,7 +472,7 @@ def write_story_workspace(beats, voice_wav, timeline, files):
 
 
 # ----------------------------------------------------------------------------
-# CHECKS
+# CHECKS: TypeScript of THIS story only, then the skill's own gates
 # ----------------------------------------------------------------------------
 HARD_KINDS = ("LOGIC", "FLOOR", "CAMIN", "CAMFACE", "CROP", "OCCL", "FGBLOCK",
               "CAMJUMP", "POP", "SNAP", "CAPWORDS", "CAPLEN", "CAPLANG", "CAPTIME",
@@ -480,6 +480,9 @@ HARD_KINDS = ("LOGIC", "FLOOR", "CAMIN", "CAMFACE", "CROP", "OCCL", "FGBLOCK",
 
 
 def check_story():
+    """Returns [] when the story is clean, else a list of error lines for the model.
+    The kit's own gates (gates.ts) are the check: they run the real stage/camera over every frame.
+    Plain `tsc` is NOT used: the engine itself reports ~300 JSX/type errors under tsc, which Remotion ignores."""
     story_tsconfig = f"src/videos/{STORY_ID}/tsconfig.json"
     gates = run(f"npx tsx --tsconfig {story_tsconfig} src/engine/check/gates.ts",
                 cwd=CODE_DIR, env=engine_env(), timeout=900)
@@ -520,13 +523,14 @@ def render_story(story_text, voice_wav, total_dur):
            cwd=CODE_DIR, env=engine_env())
 
     os.makedirs(os.path.dirname(OUTPUT_VIDEO), exist_ok=True)
+    # video stream copied as is (no second encode); voice from the bot's own wav
     run_ok(f'ffmpeg -y -i "{raw}" -i "{voice_wav}" -map 0:v:0 -map 1:a:0 '
            f'-c:v copy -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"')
     return OUTPUT_VIDEO
 
 
 # ----------------------------------------------------------------------------
-# ENGINE B: 2D PUPPET & MULTI-STYLE CANVAS ENGINE (With Full Characters & Props!)
+# ENGINE B: 2D CANVAS ENGINE (alternative styles)
 # ----------------------------------------------------------------------------
 def extract_json_obj(raw_text):
     m = re.search(r"```(?:json)?\s*\n(.*?)```", raw_text, re.DOTALL)
@@ -569,6 +573,147 @@ Return ONLY valid JSON with a `"scenes"` array matching `SCENES_TIMING`.
     return scenes
 
 
+KERALA_CHAR_JS = r'''
+const ROLE = {
+  young_man:     {body:'#2563eb', skin:'#f1c27d', hair:'#1f2937', dress:null},
+  elder_man:     {body:'#7c3aed', skin:'#d9a066', hair:'#e5e7eb', dress:null},
+  woman_saree:   {body:'#db2777', skin:'#e0a96d', hair:'#111827', dress:'#f59e0b'},
+  teacher_woman: {body:'#0f766e', skin:'#f1c27d', hair:'#374151', dress:null},
+  school_boy:    {body:'#f97316', skin:'#f1c27d', hair:'#111827', dress:null},
+  groom:         {body:'#1e3a8a', skin:'#e8b07a', hair:'#111827', dress:null}
+};
+
+function handPos(pose) {
+  switch (pose) {
+    case 'holding_prop':    return {lx:-140, ly:300, rx:150, ry:250};
+    case 'talking_gesture': return {lx:-140, ly:300, rx:150, ry:160};
+    case 'happy_wave':      return {lx:-140, ly:300, rx:160, ry:10};
+    case 'thinking_chin':   return {lx:-140, ly:300, rx:40,  ry:70};
+    case 'worried_hands':   return {lx:-40,  ly:230, rx:40,  ry:230};
+    default:                return {lx:-140, ly:330, rx:140, ry:330};
+  }
+}
+
+function limb(x1, y1, x2, y2) {
+  ctx.strokeStyle = '#1f2937'; ctx.lineWidth = 28; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(x1, y1); ctx.lineTo(x2, y2); ctx.stroke();
+}
+
+function drawProp(name) {
+  ctx.save();
+  if (name === 'tea_glass' || name === 'water_glass') {
+    ctx.fillStyle = name === 'tea_glass' ? '#b45309' : '#7dd3fc';
+    ctx.beginPath(); ctx.roundRect(-30, -50, 60, 90, 8); ctx.fill();
+    ctx.strokeStyle = '#0f172a'; ctx.lineWidth = 4; ctx.strokeRect(-30, -50, 60, 90);
+  } else if (name === 'book') {
+    ctx.fillStyle = '#92400e'; ctx.fillRect(-45, -30, 90, 60);
+  } else if (name === 'phone') {
+    ctx.fillStyle = '#111827'; ctx.beginPath(); ctx.roundRect(-25, -45, 50, 90, 10); ctx.fill();
+  } else if (name === 'mango') {
+    ctx.fillStyle = '#facc15'; ctx.beginPath(); ctx.arc(0, 0, 38, 0, Math.PI * 2); ctx.fill();
+  } else if (name === 'umbrella') {
+    ctx.fillStyle = '#ef4444'; ctx.beginPath(); ctx.arc(0, -40, 70, Math.PI, 0); ctx.fill();
+    ctx.strokeStyle = '#111'; ctx.lineWidth = 6; ctx.beginPath(); ctx.moveTo(0, -40); ctx.lineTo(0, 80); ctx.stroke();
+  } else if (name === 'money_notes') {
+    ctx.fillStyle = '#16a34a'; ctx.fillRect(-55, -25, 110, 50);
+  } else if (name === 'letter_paper') {
+    ctx.fillStyle = '#f8fafc'; ctx.fillRect(-45, -35, 90, 70);
+    ctx.strokeStyle = '#64748b'; ctx.lineWidth = 3; ctx.strokeRect(-45, -35, 90, 70);
+  }
+  ctx.restore();
+}
+
+function drawPerson(o, x, y, s, t, bob) {
+  const r = ROLE[o.role] || ROLE.young_man;
+  const hands = handPos(o.pose);
+  const open = o.speaking ? 0.5 + 0.5 * Math.sin(t * 16) : 0;
+  ctx.save();
+  ctx.translate(x, y + bob);
+  ctx.scale(s, s);
+
+  limb(-90, 150, hands.lx, hands.ly);
+  limb(90, 150, hands.rx, hands.ry);
+
+  ctx.fillStyle = r.dress || r.body;
+  ctx.beginPath(); ctx.roundRect(-90, 120, 180, 300, 40); ctx.fill();
+
+  ctx.fillStyle = r.skin;
+  ctx.fillRect(-18, 85, 36, 45);
+  ctx.beginPath(); ctx.arc(0, 0, 90, 0, Math.PI * 2); ctx.fill();
+
+  ctx.fillStyle = r.hair;
+  ctx.beginPath(); ctx.arc(0, -15, 92, Math.PI, 0); ctx.fill();
+
+  ctx.fillStyle = '#111';
+  ctx.beginPath(); ctx.arc(-32, -5, 9, 0, Math.PI * 2); ctx.arc(32, -5, 9, 0, Math.PI * 2); ctx.fill();
+
+  const worried = o.expr === 'worried';
+  ctx.strokeStyle = '#111'; ctx.lineWidth = 7; ctx.lineCap = 'round';
+  ctx.beginPath();
+  ctx.moveTo(-50, worried ? -28 : -35); ctx.lineTo(-18, worried ? -40 : -38);
+  ctx.moveTo(50, worried ? -28 : -35);  ctx.lineTo(18, worried ? -40 : -38);
+  ctx.stroke();
+
+  ctx.beginPath();
+  if (open > 0.3) {
+    ctx.fillStyle = '#7f1d1d';
+    ctx.ellipse(0, 45, 22, 14 * open, 0, 0, Math.PI * 2); ctx.fill();
+  } else if (o.expr === 'happy' || o.expr === 'laughing') {
+    ctx.arc(0, 30, 30, 0, Math.PI); ctx.stroke();
+  } else if (worried) {
+    ctx.arc(0, 62, 28, Math.PI, 0); ctx.stroke();
+  } else {
+    ctx.moveTo(-22, 50); ctx.lineTo(22, 50); ctx.stroke();
+  }
+
+  if (o.prop && o.prop !== 'none') {
+    ctx.save(); ctx.translate(hands.rx, hands.ry); drawProp(o.prop); ctx.restore();
+  }
+  ctx.restore();
+}
+
+function drawCharacters(sc, t) {
+  const motion = sc.camera_motion || 'gentle_float';
+  const span = Math.max(0.01, sc.end - sc.start);
+  const p = Math.min(1, Math.max(0, (t - sc.start) / span));
+  let dx = 0, dy = 0, zoom = 1;
+  if (motion === 'push_in') zoom = 1 + 0.08 * p;
+  else if (motion === 'pull_out') zoom = 1.08 - 0.08 * p;
+  else if (motion === 'pan_right') dx = -60 * p;
+  else dy = Math.sin(t * 1.5) * 8;
+
+  const closeup = sc.shot_type === 'two_shot_closeup' || sc.shot_type === 'reaction_closeup';
+  const baseScale = closeup ? 2.1 : 1.55;
+  const hasSecondary = sc.secondary_role && sc.secondary_role !== 'none';
+
+  ctx.save();
+  ctx.translate(540 + dx, 0);
+  ctx.scale(zoom, zoom);
+  ctx.translate(-540, dy);
+
+  const hero = {role: sc.hero_role, pose: sc.hero_pose, expr: sc.hero_expr,
+                speaking: sc.hero_speaking, prop: sc.prop_in_hand};
+  drawPerson(hero, hasSecondary ? 390 : 540, 1000, baseScale, t,
+             sc.hero_speaking ? Math.sin(t * 8) * 5 : 0);
+
+  if (hasSecondary) {
+    const sec = {role: sc.secondary_role, pose: 'talking_gesture', expr: sc.secondary_expr,
+                 speaking: sc.secondary_speaking, prop: 'none'};
+    drawPerson(sec, 760, 1040, baseScale * 0.9, t,
+               sc.secondary_speaking ? Math.sin(t * 8 + 1) * 5 : 0);
+  }
+  ctx.restore();
+
+  if (sc.symbol_badge) {
+    ctx.save();
+    ctx.fillStyle = '#111827'; ctx.font = 'bold 110px sans-serif'; ctx.textAlign = 'center';
+    ctx.fillText(sc.symbol_badge, 880, 420);
+    ctx.restore();
+  }
+}
+'''
+
+
 def build_kerala_puppet_html(scenes_data, total_duration, style="kerala-puppet"):
     scenes_json = json.dumps(scenes_data, ensure_ascii=False)
     safe_style = style or "kerala-puppet"
@@ -588,141 +733,9 @@ const TOTAL_DUR = {total_duration};
 const STYLE = "{safe_style}";
 const canvas = document.getElementById('c');
 const ctx = canvas.getContext('2d');
-
+{KERALA_CHAR_JS}
 function lerp(a, b, t) {{ return a + (b - a) * t; }}
 function clamp(v, a, b) {{ return Math.max(a, Math.min(b, v)); }}
-function easeInOut(t) {{ return t < 0.5 ? 2*t*t : 1 - Math.pow(-2*t + 2, 2)/2; }}
-
-function drawProp(type, x, y, t, scale = 1.0) {{
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(scale, scale);
-  if (type === 'tea_glass' || type === 'water_glass') {{
-    const isTea = (type === 'tea_glass');
-    ctx.fillStyle = 'rgba(255, 255, 255, 0.5)';
-    ctx.strokeStyle = '#cbd5e1'; ctx.lineWidth = 4;
-    ctx.beginPath();
-    ctx.moveTo(-30, -68); ctx.lineTo(30, -68); ctx.lineTo(23, 42); ctx.lineTo(-23, 42);
-    ctx.closePath(); ctx.fill(); ctx.stroke();
-    const slosh = Math.sin(t * 5) * 3;
-    ctx.fillStyle = isTea ? '#b45309' : '#0284c7';
-    ctx.beginPath();
-    ctx.moveTo(-25, -10 + slosh); ctx.lineTo(25, -10 - slosh); ctx.lineTo(21, 39); ctx.lineTo(-21, 39);
-    ctx.closePath(); ctx.fill();
-  }} else if (type === 'money_notes') {{
-    ctx.fillStyle = '#86efac'; ctx.strokeStyle = '#15803d'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.roundRect(-70, -35, 140, 70, 8); ctx.fill(); ctx.stroke();
-  }} else if (type === 'phone') {{
-    ctx.fillStyle = '#0f172a';
-    ctx.beginPath(); ctx.roundRect(-28, -52, 56, 104, 12); ctx.fill();
-    ctx.fillStyle = '#38bdf8'; ctx.fillRect(-22, -42, 44, 80);
-  }} else if (type === 'book' || type === 'letter_paper') {{
-    ctx.fillStyle = type === 'book' ? '#dc2626' : '#fefce8';
-    ctx.strokeStyle = '#78350f'; ctx.lineWidth = 4;
-    ctx.beginPath(); ctx.roundRect(-48, -38, 96, 76, 6); ctx.fill(); ctx.stroke();
-  }}
-  ctx.restore();
-}}
-
-function drawKeralaPuppet(opts) {{
-  const {{ x, y, scale, role, pose, expr, speaking, prop, t, facing }} = opts;
-  ctx.save();
-  ctx.translate(x, y);
-  ctx.scale(scale * (facing || 1), scale);
-
-  const breath = Math.sin(t * 3.0) * 4;
-  const headNod = speaking ? Math.sin(t * 7.5) * 0.04 : Math.sin(t * 2.2) * 0.015;
-  ctx.translate(0, breath * 0.5);
-
-  let skinBase = '#b4784e', skinShadow = '#8d5632', hairCol = '#1c1917';
-  let topCol = '#2563eb', topShadow = '#1d4ed8', bottomCol = '#f8fafc';
-  let isFemale = (role === 'woman_saree' || role === 'teacher_woman');
-  let isElder = (role === 'elder_man');
-
-  if (isElder) {{ hairCol = '#e2e8f0'; topCol = '#fef3c7'; topShadow = '#fde68a'; bottomCol = '#ffffff'; }}
-  else if (role === 'woman_saree') {{ topCol = '#7e22ce'; topShadow = '#581c87'; bottomCol = '#9333ea'; }}
-  else if (role === 'teacher_woman') {{ topCol = '#991b1b'; topShadow = '#7f1d1d'; bottomCol = '#fef3c7'; }}
-  else if (role === 'school_boy') {{ topCol = '#93c5fd'; topShadow = '#60a5fa'; bottomCol = '#1e3a8a'; }}
-
-  // Mundu / Saree / Trousers
-  const hipY = -210;
-  ctx.fillStyle = bottomCol;
-  ctx.beginPath(); ctx.roundRect(-64, hipY, 128, 200, 14); ctx.fill();
-  ctx.fillStyle = '#eab308';
-  ctx.fillRect(-64, -36, 128, 12);
-
-  // Feet
-  ctx.fillStyle = '#451a03';
-  ctx.beginPath(); ctx.ellipse(-30, -4, 24, 9, 0, 0, Math.PI * 2); ctx.fill();
-  ctx.beginPath(); ctx.ellipse(30, -4, 24, 9, 0, 0, Math.PI * 2); ctx.fill();
-
-  // Torso
-  const shoulderY = -395 + breath;
-  const tg = ctx.createLinearGradient(-68, shoulderY, 68, hipY);
-  tg.addColorStop(0, topCol); tg.addColorStop(1, topShadow);
-  ctx.fillStyle = tg;
-  ctx.beginPath(); ctx.roundRect(-66, shoulderY, 132, hipY - shoulderY + 14, 30); ctx.fill();
-
-  // Neck & Head
-  const headY = -485 + breath;
-  ctx.fillStyle = skinShadow;
-  ctx.fillRect(-16, headY + 52, 32, shoulderY - (headY + 52) + 14);
-
-  ctx.save();
-  ctx.translate(0, headY);
-  ctx.rotate(headNod);
-
-  const fg = ctx.createRadialGradient(-16, -18, 12, 0, 0, 82);
-  fg.addColorStop(0, skinBase); fg.addColorStop(1, skinShadow);
-  ctx.fillStyle = fg;
-  ctx.beginPath(); ctx.ellipse(0, 0, 64, 74, 0, 0, Math.PI * 2); ctx.fill();
-
-  ctx.fillStyle = hairCol;
-  ctx.beginPath(); ctx.ellipse(0, -48, 66, 34, 0, Math.PI, Math.PI * 2); ctx.fill();
-
-  // Eyes
-  for (const ex of [-22, 22]) {{
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath(); ctx.ellipse(ex, -6, 13, 9, 0, 0, Math.PI * 2); ctx.fill();
-    ctx.fillStyle = '#1c1917';
-    ctx.beginPath(); ctx.arc(ex + 1, -6, 6, 0, Math.PI * 2); ctx.fill();
-  }}
-
-  // Mouth (Lip-sync)
-  ctx.fillStyle = '#9f1239'; ctx.strokeStyle = '#4c0519'; ctx.lineWidth = 3.5;
-  if (speaking) {{
-    const open = 5 + Math.abs(Math.sin(t * 15)) * 13;
-    ctx.beginPath(); ctx.ellipse(0, 34, 16, open, 0, 0, Math.PI * 2); ctx.fill(); ctx.stroke();
-  }} else {{
-    ctx.fillStyle = '#ffffff';
-    ctx.beginPath(); ctx.arc(0, 28, 18, 0.08 * Math.PI, 0.92 * Math.PI); ctx.closePath(); ctx.fill(); ctx.stroke();
-  }}
-  ctx.restore();
-
-  // Arms & Prop
-  const armBaseY = shoulderY + 20;
-  const wave = Math.sin(t * 4.5) * 24;
-  ctx.strokeStyle = topCol; ctx.lineWidth = 24; ctx.lineCap = 'round'; ctx.lineJoin = 'round';
-
-  ctx.beginPath(); ctx.moveTo(-58, armBaseY); ctx.lineTo(-92, armBaseY + 58); ctx.lineTo(-125, armBaseY - 12 + wave); ctx.stroke();
-  ctx.fillStyle = skinBase;
-  ctx.beginPath(); ctx.arc(-125, armBaseY - 12 + wave, 15, 0, Math.PI * 2); ctx.fill();
-
-  const hasProp = (prop && prop !== 'none') || pose === 'holding_prop';
-  const rHdX = hasProp ? 155 : 88;
-  const rHdY = hasProp ? armBaseY - 35 + Math.sin(t * 3.2) * 8 : armBaseY + 122;
-  ctx.beginPath(); ctx.moveTo(58, armBaseY); ctx.lineTo(94, armBaseY + 52); ctx.lineTo(rHdX, rHdY); ctx.stroke();
-  ctx.beginPath(); ctx.arc(rHdX, rHdY, 15, 0, Math.PI * 2); ctx.fill();
-
-  if (prop && prop !== 'none') {{
-    ctx.save();
-    ctx.scale(facing || 1, 1);
-    drawProp(prop, rHdX * (facing || 1), rHdY - 36, t, 1.05);
-    ctx.restore();
-  }}
-
-  ctx.restore();
-}}
 
 function drawBackground(setting, t) {{
   if (setting === 'ocean_beach') {{
@@ -739,9 +752,6 @@ function drawBackground(setting, t) {{
     ctx.fillStyle = '#fef3c7'; ctx.fillRect(0, 0, 1080, 1530);
     ctx.fillStyle = '#9a3412'; ctx.fillRect(0, 1530, 1080, 390);
     ctx.fillStyle = '#14532d'; ctx.beginPath(); ctx.roundRect(190, 320, 700, 420, 16); ctx.fill();
-  }} else if (setting === 'tea_shop') {{
-    ctx.fillStyle = '#78350f'; ctx.fillRect(0, 0, 1080, 1530);
-    ctx.fillStyle = '#451a03'; ctx.fillRect(0, 1530, 1080, 390);
   }} else {{
     const g = ctx.createLinearGradient(0, 0, 0, 1530);
     g.addColorStop(0, '#38bdf8'); g.addColorStop(1, '#fef9c3');
@@ -752,40 +762,12 @@ function drawBackground(setting, t) {{
 
 window.renderFrame = function(frameIndex) {{
   const t = frameIndex / 30;
-  let sc = SCENES[0] || {{ start: 0, end: TOTAL_DUR, setting: 'kerala_village', hero_role: 'young_man', hero_speaking: true }};
+  let sc = SCENES[0] || {{ start: 0, end: TOTAL_DUR, setting: 'kerala_village' }};
   for (let i = 0; i < SCENES.length; i++) {{
     if (t >= SCENES[i].start && t <= SCENES[i].end + 0.05) {{ sc = SCENES[i]; break; }}
   }}
-  const dur = Math.max(0.5, (sc.end || TOTAL_DUR) - (sc.start || 0));
-  const localP = clamp((t - (sc.start || 0)) / dur, 0, 1);
-
-  ctx.save();
-  let baseZoom = sc.shot_type === 'two_shot_closeup' ? 1.32 : (sc.shot_type === 'reaction_closeup' ? 1.55 : 1.0);
-  let basePanY = sc.shot_type === 'two_shot_closeup' ? 210 : (sc.shot_type === 'reaction_closeup' ? 350 : 0);
-  const zoom = baseZoom + lerp(0, 0.07, easeInOut(localP));
-  ctx.translate(540, 960 + basePanY);
-  ctx.scale(zoom, zoom);
-  ctx.translate(-540, -960);
-
   drawBackground(sc.setting, t);
-
-  const hasSecond = (sc.secondary_role && sc.secondary_role !== 'none');
-  if (hasSecond && sc.shot_type !== 'reaction_closeup') {{
-    drawKeralaPuppet({{
-      x: 760, y: 1555, scale: 1.18, role: sc.secondary_role, pose: 'talking_gesture',
-      expr: sc.secondary_expr || 'happy', speaking: Boolean(sc.secondary_speaking),
-      prop: 'none', t: t + 0.4, facing: -1
-    }});
-  }}
-
-  const heroX = (hasSecond && sc.shot_type !== 'reaction_closeup') ? 320 : 520;
-  drawKeralaPuppet({{
-    x: heroX, y: 1555, scale: 1.24, role: sc.hero_role || 'young_man',
-    pose: sc.hero_pose || 'talking_gesture', expr: sc.hero_expr || 'happy',
-    speaking: Boolean(sc.hero_speaking), prop: sc.prop_in_hand || 'none', t, facing: 1
-  }});
-
-  ctx.restore();
+  drawCharacters(sc, t);
 }};
 window.ready = true;
 </script></body></html>"""
@@ -912,6 +894,7 @@ def _build_sync(story_text, style, custom_audio_path, test_mode):
 
 
 async def build_video_from_story(story_text, style="ricks-clips", custom_audio_path=None, test_mode=False):
+    """Async because telegram_controller.py awaits it. The heavy work runs in a thread."""
     return await asyncio.to_thread(_build_sync, story_text, style, custom_audio_path, test_mode)
 
 
