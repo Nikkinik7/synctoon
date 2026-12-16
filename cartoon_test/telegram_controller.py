@@ -26,6 +26,12 @@ STYLE_NAMES = {
     "dan-koe": "🖤 Dan Koe (മിനിമൽ ആർട്ട്)"
 }
 
+DEFAULT_TEST_STORY = (
+    "ഒരു മനഃശാസ്ത്രജ്ഞൻ തന്റെ ക്ലാസ്സിൽ സ്ട്രെസ് മാനേജ്‌മെന്റിനെക്കുറിച്ച് സംസാരിക്കുകയായിരുന്നു. "
+    "അപ്രതീക്ഷിതമായി അദ്ദേഹം മേശപ്പുറത്തിരുന്ന, പകുതി വെള്ളം നിറച്ച ഒരു ഗ്ലാസ് കയ്യിലെടുത്തു ഉയർത്തിപ്പിടിച്ചു. "
+    "ക്ലാസ്സിലുണ്ടായിരുന്നവരെല്ലാം കരുതിയത്, ഈ ഗ്ലാസ് പകുതി നിറഞ്ഞതാണോ അതോ പകുതി ഒഴിഞ്ഞതാണോ എന്ന സ്ഥിരം ചോദ്യമായിരിക്കും എന്നാണ്."
+)
+
 
 def load_state():
     if os.path.exists(STATE_FILE):
@@ -75,7 +81,8 @@ def send_style_menu(current_style):
     cur_label = STYLE_NAMES.get(current_style, current_style)
     msg = (
         f"🎭 നിലവിലെ ആനിമേഷൻ സ്റ്റൈൽ: {cur_label}\n\n"
-        "താഴെ കാണുന്നവയിൽ ഏത് സ്റ്റൈലാണ് വേണ്ടതെന്ന് തിരഞ്ഞെടുക്കുക:"
+        "താഴെ കാണുന്നവയിൽ ഏത് സ്റ്റൈലാണ് വേണ്ടതെന്ന് തിരഞ്ഞെടുക്കുക:\n"
+        "💡 API ക്വാട്ട ഉപയോഗിക്കാതെ ടെസ്റ്റ് ചെയ്യാൻ /test എന്ന് അയക്കുക."
     )
     send_tg_message(msg, reply_markup=keyboard)
 
@@ -87,7 +94,7 @@ Return ONLY valid JSON:
 {"ideas": [{"title": "Malayalam & English SEO Title", "summary": "2-sentence Malayalam idea"}, ...]}
 """
     raw = call_gemini_text(prompt, expect_json=True)
-    return json.loads(raw)["ideas"][:3]
+    return json.loads(raw, strict=False)["ideas"][:3]
 
 
 def send_hourly_ideas(target_chat=None):
@@ -100,7 +107,7 @@ def send_hourly_ideas(target_chat=None):
     msg = f"💡 പുതിയ 3 സ്റ്റോറി ഐഡിയകൾ (സ്റ്റൈൽ: {cur_label}):\n\n"
     for i, item in enumerate(ideas, 1):
         msg += f"{i}️⃣ {item['title']}\n{item['summary']}\n\n"
-    msg += "👉 ഏതെങ്കിലും ഒന്ന് തിരഞ്ഞെടുക്കാൻ 1, 2, അല്ലെങ്കിൽ 3 എന്ന് അയക്കുക.\n🎭 സ്റ്റൈൽ മാറ്റാൻ /style എന്ന് അയക്കുക."
+    msg += "👉 തിരഞ്ഞെടുക്കാൻ 1, 2, അല്ലെങ്കിൽ 3 അയക്കുക.\n🧪 API ഇല്ലാതെ ടെസ്റ്റ് ചെയ്യാൻ /test അയക്കുക.\n🎭 സ്റ്റൈൽ മാറ്റാൻ /style അയക്കുക."
     send_tg_message(msg, target_chat=target_chat)
 
 
@@ -158,7 +165,7 @@ async def process_single_update(upd, state):
             save_state(state)
             label = STYLE_NAMES.get(chosen_style, chosen_style)
             answer_callback(cb_id, f"സ്റ്റൈൽ മാറ്റി: {chosen_style}")
-            send_tg_message(f"✅ ആനിമേഷൻ സ്റ്റൈൽ '{label}' ആയി സെറ്റ് ചെയ്തു!\n\nഇനി നിങ്ങളുടെ മലയാളം കഥയോ സ്ക്രിപ്റ്റോ അയക്കുക, അല്ലെങ്കിൽ /ideas അയക്കുക.")
+            send_tg_message(f"✅ ആനിമേഷൻ സ്റ്റൈൽ '{label}' ആയി സെറ്റ് ചെയ്തു!\n\nഇനി /test അയച്ച് API ക്വാട്ട ഉപയോഗിക്കാതെ ടെസ്റ്റ് ചെയ്യാം, അല്ലെങ്കിൽ നിങ്ങളുടെ കഥ അയക്കുക.")
             return
 
         if data == "approve_yt":
@@ -204,6 +211,22 @@ async def process_single_update(upd, state):
 
     if text.lower() in ["/style", "style", "/styles"]:
         send_style_menu(active_style)
+        return
+
+    # /test or test: <story> -> Uses Edge-TTS only (0 Gemini API calls!)
+    if text.lower() == "/test" or text.lower().startswith("/test ") or text.lower().startswith("test:"):
+        if text.lower() == "/test":
+            test_story = state.get("current_story") or DEFAULT_TEST_STORY
+        elif text.lower().startswith("/test "):
+            test_story = text[6:].strip() or DEFAULT_TEST_STORY
+        else:
+            test_story = text.split(":", 1)[1].strip() or DEFAULT_TEST_STORY
+
+        send_tg_message(f"🧪 TEST MODE (0 Gemini API calls): Edge-TTS ഓഡിയോയും '{active_style}' വീഡിയോയും നിർമ്മിക്കുന്നു...")
+        state["current_story"] = test_story
+        state["current_title"] = "Malayalam Test Story | @Kuttettan #Shorts"
+        save_state(state)
+        await build_video_from_story(test_story, style=active_style, test_mode=True)
         return
 
     if text in ["1", "2", "3"]:
