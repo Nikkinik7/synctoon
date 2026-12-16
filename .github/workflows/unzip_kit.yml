@@ -13,17 +13,22 @@ jobs:
       - name: Checkout Repository
         uses: actions/checkout@v4
 
-      - name: Unzip Claude 2D Animation Skills
+      - name: Unzip Ricks Clips Skill
         run: |
           cd cartoon_test
-          rm -rf cartoon-short-kit active_short
-          unzip -o claude-animation-skills-main.zip
-          rm -f claude-animation-skills-main.zip
+          rm -rf ricks-clips
+          unzip -o ricks-clips.zip
+          rm -f ricks-clips.zip
 
-      - name: Commit Extracted Files
+      - name: Install Remotion Dependencies in ricks-clips/code
+        run: |
+          cd cartoon_test/ricks-clips/code
+          npm install --no-audit --no-fund
+
+      - name: Commit Extracted Ricks Clips
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git add cartoon_test/
-          git commit -m "Extract claude-animation-skills-main"
+          git add cartoon_test/ricks-clips/
+          git commit -m "Extract ricks-clips skill"
           git push
