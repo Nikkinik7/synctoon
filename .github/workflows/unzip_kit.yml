@@ -17,8 +17,8 @@ jobs:
         run: |
           cd cartoon_test
           rm -rf ricks-clips
-          unzip -o ricks-clips.zip
-          rm -f ricks-clips.zip
+          unzip -o ricks-clips.skill
+          rm -f ricks-clips.skill
 
       - name: Install Remotion Dependencies in ricks-clips/code
         run: |
