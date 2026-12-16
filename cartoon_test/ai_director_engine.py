@@ -4,452 +4,495 @@ import sys
 import time
 import json
 import shutil
+import math
 import hashlib
 import asyncio
 import subprocess
 import requests
 import edge_tts
 
+# ----------------------------------------------------------------------------
+# CONFIG
+# ----------------------------------------------------------------------------
 BOT_TOKEN = os.environ.get("CARTOON_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
-TG_BASE = "".join(["ht", "tps://", "api.telegram.org/bot", BOT_TOKEN])
+TG_BASE = "https://api.telegram.org/bot" + BOT_TOKEN
 
-RICKS_DIR = "cartoon_test/ricks-clips"
-RICKS_CODE_DIR = "cartoon_test/ricks-clips/code"
-SKILLS_DIR = "cartoon_test/claude-animation-skills-main"
-PROJECT_DIR = "cartoon_test/active_2d_short"
+RICKS_DIR = os.environ.get("RICKS_DIR", "cartoon_test/ricks-clips")
+CODE_DIR = os.path.join(RICKS_DIR, "code")
+STORY_ID = "03_malayalam_short"                       # the folder the engine renders
+STORY_DIR = os.path.join(CODE_DIR, "src", "videos", STORY_ID)
+BASE_STORY_DIR = os.path.join(CODE_DIR, "src", "videos", "01_example")   # clean template
+VOICE_REL = "malayalam/voice.wav"                     # path inside public/ (used by set.tsx AUDIO)
 OUTPUT_VIDEO = "cartoon_test/preview_output.mp4"
+PROJECT_DIR = "cartoon_test/active_2d_short"
 WORK_DIR = "cartoon_test/work"
 CACHE_DIR = "cartoon_test/cache"
+CACHE_VERSION = "v3"
+VOICE = "ml-IN-MidhunNeural"
+FPS = 30
+TG_MAX_VIDEO_BYTES = 49 * 1024 * 1024                 # Telegram bot upload limit is 50 MB
+
+GEMINI_MODELS = [m.strip() for m in os.environ.get(
+    "GEMINI_MODELS", "gemini-2.5-pro,gemini-2.5-flash").split(",") if m.strip()]
 
 os.makedirs(WORK_DIR, exist_ok=True)
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 
-def get_gemini_keys():
-    keys = []
-    for i in range(1, 10):
-        k = os.environ.get(f"GEMINI_API_KEY_{i}", "").strip()
-        if k:
-            keys.append(k)
-    multi = os.environ.get("GEMINI_API_KEYS", "").strip()
-    if multi:
-        for k in multi.split(","):
-            k = k.strip()
-            if k and k not in keys:
-                keys.append(k)
-    return keys
+# ----------------------------------------------------------------------------
+# SMALL HELPERS
+# ----------------------------------------------------------------------------
+def engine_env():
+    """Environment for every npx call. The engine picks the story ONLY through VIDEO."""
+    env = dict(os.environ)
+    env["VIDEO"] = STORY_ID
+    env["REMOTION_LOOK"] = "lite"
+    return env
 
 
-def call_gemini_text(prompt, expect_json=False):
-    keys = get_gemini_keys()
-    if not keys:
-        raise RuntimeError("No GEMINI_API_KEY found in environment!")
-
-    models = ["gemini-3.5-flash", "gemini-3.5-flash-lite", "gemini-2.5-pro"]
-    errors = []
-
-    for attempt in range(2):
-        for model in models:
-            for idx, key in enumerate(keys, 1):
-                url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
-                payload = {
-                    "contents": [{"parts": [{"text": prompt}]}],
-                    "generationConfig": {
-                        "temperature": 0.4,
-                        "maxOutputTokens": 16384
-                    }
-                }
-                if expect_json:
-                    payload["generationConfig"]["responseMimeType"] = "application/json"
-                try:
-                    r = requests.post(url, json=payload, timeout=180)
-                    if r.status_code == 200:
-                        data = r.json()
-                        cand = data["candidates"][0]
-                        if cand.get("finishReason") == "MAX_TOKENS":
-                            continue
-                        return cand["content"]["parts"][0]["text"]
-                    err_msg = f"{model} [Key#{idx}] ({r.status_code}): {r.text[:180]}"
-                    print("Gemini attempt failed:", err_msg)
-                    errors.append(err_msg)
-                    if r.status_code in (429, 503):
-                        time.sleep(5)
-                except Exception as e:
-                    err_msg = f"{model} [Key#{idx}] EXC: {e}"
-                    print("Gemini exception:", err_msg)
-                    errors.append(err_msg)
-        if attempt == 0:
-            time.sleep(8)
-
-    raise RuntimeError("All Gemini API calls failed:\n" + "\n".join(errors[-4:]))
-
-
-def send_tg_message(text):
-    if not BOT_TOKEN or not CHAT_ID:
-        return
-    requests.post(f"{TG_BASE}/sendMessage", data={"chat_id": CHAT_ID, "text": text[:4000]}, timeout=30)
-
-
-def send_tg_photo(photo_path, caption_text=""):
-    if not BOT_TOKEN or not CHAT_ID or not os.path.exists(photo_path):
-        return
-    with open(photo_path, "rb") as pf:
-        requests.post(
-            f"{TG_BASE}/sendPhoto",
-            data={"chat_id": CHAT_ID, "caption": caption_text[:1000]},
-            files={"photo": ("preview_stills.jpg", pf, "image/jpeg")},
-            timeout=60
-        )
-
-
-def send_video_for_approval(video_path, caption_text):
-    if not BOT_TOKEN or not CHAT_ID:
-        return
-    keyboard = {
-        "inline_keyboard": [
-            [{"text": "✅ Approve & Upload to YouTube", "callback_data": "approve_yt"}],
-            [{"text": "✏️ Modify Story / Visuals", "callback_data": "modify_req"}],
-            [{"text": "🎭 Change Animation Style", "callback_data": "open_style_menu"}]
-        ]
-    }
-    with open(video_path, "rb") as vf:
-        r = requests.post(
-            f"{TG_BASE}/sendVideo",
-            data={
-                "chat_id": CHAT_ID,
-                "caption": caption_text[:1000],
-                "reply_markup": json.dumps(keyboard)
-            },
-            files={"video": ("cartoon_preview.mp4", vf, "video/mp4")},
-            timeout=180
-        )
-    print("Telegram sendVideo status:", r.status_code, r.text[:200])
-
-
-def run_cmd(cmd, cwd=None):
+def run(cmd, cwd=None, env=None, timeout=None):
     print(f"RUN [{cwd or '.'}]: {cmd}")
-    res = subprocess.run(cmd, shell=True, cwd=cwd, text=True, capture_output=True)
-    if res.stdout:
-        print(res.stdout[-1500:])
+    return subprocess.run(cmd, shell=True, cwd=cwd, env=env, text=True,
+                          capture_output=True, timeout=timeout)
+
+
+def run_ok(cmd, cwd=None, env=None, timeout=None):
+    res = run(cmd, cwd=cwd, env=env, timeout=timeout)
     if res.returncode != 0:
-        print("STDERR:", res.stderr[-2000:])
-        raise RuntimeError(f"Command failed ({res.returncode}): {cmd}\n{res.stderr[-800:]}")
+        raise RuntimeError(f"Command failed ({res.returncode}): {cmd}\n{(res.stderr or res.stdout)[-1200:]}")
     return res.stdout
 
 
-def get_audio_duration(audio_path):
+def get_audio_duration(path):
     out = subprocess.check_output(
-        ["ffprobe", "-v", "error", "-show_entries", "format=duration", "-of", "default=noprint_wrappers=1:nokey=1", audio_path],
-        text=True
-    ).strip()
-    return max(3.0, float(out))
+        ["ffprobe", "-v", "error", "-show_entries", "format=duration",
+         "-of", "default=noprint_wrappers=1:nokey=1", path], text=True).strip()
+    return max(0.05, float(out))
 
 
 def story_hash(text):
     norm = re.sub(r"\s+", " ", text.strip())
-    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+    return hashlib.sha256((CACHE_VERSION + norm).encode("utf-8")).hexdigest()[:16]
 
 
-async def generate_sentence_audios(story_text, work_dir):
-    """Caches ONLY the generated voiceover & timing so identical scripts don't re-generate audio."""
-    h = story_hash(story_text)
-    story_cache = os.path.join(CACHE_DIR, f"audio_{h}")
-    cached_mp3 = os.path.join(story_cache, "voice_full.mp3")
-    cached_json = os.path.join(story_cache, "timing.json")
-
-    if os.path.exists(cached_mp3) and os.path.exists(cached_json):
-        print(f"AUDIO CACHE HIT ({h}): Reusing saved voiceover & timing.")
-        with open(cached_json, "r", encoding="utf-8") as f:
-            meta = json.load(f)
-        dest_mp3 = os.path.join(work_dir, "voice_full.mp3")
-        shutil.copy(cached_mp3, dest_mp3)
-        return dest_mp3, meta["scenes_timing"], meta["total_dur"], True
-
-    raw_sentences = [s.strip() for s in re.split(r'(?<=[.!?।])\s+', story_text.strip()) if s.strip()]
-    if not raw_sentences:
-        raw_sentences = [story_text.strip()]
-
-    scenes_timing = []
-    concat_list_path = os.path.join(work_dir, "concat.txt")
-    current_t = 0.0
-
-    with open(concat_list_path, "w", encoding="utf-8") as cf:
-        for i, sent in enumerate(raw_sentences):
-            clean_sent = re.sub(r'["“”]', '', sent).strip()
-            clip_path = os.path.join(work_dir, f"part_{i:02d}.mp3")
-            comm = edge_tts.Communicate(clean_sent, "ml-IN-MidhunNeural", rate="+0%")
-            await comm.save(clip_path)
-            dur = get_audio_duration(clip_path)
-            scenes_timing.append({
-                "index": i,
-                "text": sent,
-                "start": round(current_t, 3),
-                "end": round(current_t + dur, 3),
-                "duration": round(dur, 3)
-            })
-            cf.write(f"file '{os.path.abspath(clip_path)}'\n")
-            current_t += dur
-
-    full_audio = os.path.join(work_dir, "voice_full.mp3")
-    run_cmd(f'ffmpeg -y -f concat -safe 0 -i "{concat_list_path}" -c copy "{full_audio}"')
-
-    os.makedirs(story_cache, exist_ok=True)
-    shutil.copy(full_audio, cached_mp3)
-    with open(cached_json, "w", encoding="utf-8") as f:
-        json.dump({"scenes_timing": scenes_timing, "total_dur": round(current_t, 3)}, f, ensure_ascii=False)
-
-    return full_audio, scenes_timing, round(current_t, 3), False
+def split_sentences(text):
+    parts = [s.strip() for s in re.split(r"(?<=[.!?।])\s+", text.strip()) if s.strip()]
+    return parts or [text.strip()]
 
 
-def parse_file_blocks(raw_text):
+# ----------------------------------------------------------------------------
+# GEMINI
+# ----------------------------------------------------------------------------
+def get_gemini_keys():
+    keys = []
+    for i in range(1, 10):
+        k = os.environ.get(f"GEMINI_API_KEY_{i}", "").strip()
+        if k and k not in keys:
+            keys.append(k)
+    for k in os.environ.get("GEMINI_API_KEYS", "").split(","):
+        k = k.strip()
+        if k and k not in keys:
+            keys.append(k)
+    return keys
+
+
+def gemini_text(prompt, json_mode=False):
+    keys = get_gemini_keys()
+    if not keys:
+        raise RuntimeError("GEMINI_API_KEY environment variable set cheyyuka.")
+    errors = []
+    for model in GEMINI_MODELS:
+        for idx, key in enumerate(keys, 1):
+            url = f"https://generativelanguage.googleapis.com/v1beta/models/{model}:generateContent?key={key}"
+            gen_cfg = {"temperature": 0.3, "maxOutputTokens": 65536}
+            if json_mode:
+                gen_cfg["responseMimeType"] = "application/json"
+            payload = {"contents": [{"parts": [{"text": prompt}]}], "generationConfig": gen_cfg}
+            for attempt in range(2):
+                try:
+                    r = requests.post(url, json=payload, timeout=600)
+                except Exception as e:
+                    errors.append(f"{model} key#{idx} exception: {e}")
+                    break
+                if r.status_code == 200:
+                    cand = (r.json().get("candidates") or [{}])[0]
+                    parts = (cand.get("content") or {}).get("parts") or []
+                    text = "".join(p.get("text", "") for p in parts)
+                    if cand.get("finishReason") == "MAX_TOKENS":
+                        errors.append(f"{model}: output cut off (MAX_TOKENS)")
+                        break
+                    if text.strip():
+                        return text
+                    errors.append(f"{model}: empty response")
+                    break
+                errors.append(f"{model} key#{idx} HTTP {r.status_code}: {r.text[:160]}")
+                if r.status_code in (429, 503) and attempt == 0:
+                    time.sleep(8)
+                    continue
+                break
+    raise RuntimeError("All Gemini calls failed:\n" + "\n".join(errors[-6:]))
+
+
+def parse_file_blocks(raw):
     files = {}
-    pattern = re.compile(r"===FILE:\s*([a-zA-Z0-9_.-]+)===\s*\n(.*?)\n===END===", re.DOTALL)
-    for m in pattern.finditer(raw_text):
-        fname = m.group(1).strip()
+    pattern = re.compile(r"===FILE:\s*([A-Za-z0-9_.\-]+)\s*===\s*\n(.*?)\n?===END===", re.DOTALL)
+    for m in pattern.finditer(raw):
         content = m.group(2).strip()
-        content = re.sub(r"^```[a-zA-Z]*\n", "", content)
-        content = re.sub(r"\n```$", "", content)
-        files[fname] = content.strip()
+        content = re.sub(r"^```[A-Za-z]*\s*\n", "", content)
+        content = re.sub(r"\n```\s*$", "", content)
+        files[m.group(1).strip()] = content.strip()
     return files
 
 
-# ==============================================================================
-# ENGINE A: RICK'S CLIPS SKILL (100% Dynamic Story-Driven Generation)
-# ==============================================================================
-def ensure_r3f_jsx_types(ricks_code_dir):
-    """Allow standard Three.js JSX elements inside set.tsx so tsc never complains about JSX.IntrinsicElements."""
-    dts_path = os.path.join(ricks_code_dir, "src", "r3f_jsx.d.ts")
-    with open(dts_path, "w", encoding="utf-8") as f:
-        f.write("import * as React from 'react';\ndeclare global { namespace JSX { interface IntrinsicElements { [k: string]: any; } } }\nexport {};\n")
+def script_from_idea(idea):
+    prompt = (
+        "നീ ഒരു മലയാളം കാർട്ടൂൺ ഷോർട്ട് വീഡിയോയുടെ എഴുത്തുകാരനാണ്.\n"
+        "ഈ ഐഡിയയിൽ നിന്ന് 8 മുതൽ 14 വരെ ചെറിയ വാക്യങ്ങളുള്ള മലയാളം voiceover സ്ക്രിപ്റ്റ് എഴുതുക.\n"
+        "ഓരോ വാക്യവും '.', '!' അല്ലെങ്കിൽ '?' കൊണ്ട് അവസാനിക്കണം. തലക്കെട്ടോ English വാക്കുകളോ വേണ്ട.\n"
+        "സ്ക്രിപ്റ്റ് മാത്രം തരിക.\n\nഐഡിയ: " + idea
+    )
+    return gemini_text(prompt).strip()
 
 
-def wire_root_to_dynamic_video(ricks_code_dir, vid_dir, total_frames):
-    """Point Root.tsx to src/videos/03_malayalam_short and sync exact durationInFrames."""
-    root_tsx_path = os.path.join(ricks_code_dir, "src", "Root.tsx")
-    root_code = open(root_tsx_path, "r", encoding="utf-8").read()
+def romanize_sentences(sentences):
+    """Malayalam -> Manglish (Latin). One Latin token per Malayalam token, same count.
+    Captions must be Latin for the kit's caption gate, so this is required."""
+    token_lists = [s.split() for s in sentences]
+    expected = [len(t) for t in token_lists]
+    payload = json.dumps(token_lists, ensure_ascii=False)
+    prompt = (
+        "Below is a JSON list of Malayalam sentences, each already split into words.\n"
+        "Return ONLY a JSON list of the same shape: for every Malayalam word write its Manglish "
+        "(Malayalam pronounced in Roman letters, lowercase). Keep the SAME number of words in every sentence "
+        "and the same order. Keep punctuation attached as in the input. No English translation.\n\n"
+        + payload
+    )
+    last_err = ""
+    for _ in range(2):
+        raw = gemini_text(prompt, json_mode=True)
+        try:
+            data = json.loads(raw)
+            ok = (isinstance(data, list) and len(data) == len(expected) and
+                  all(isinstance(row, list) and len(row) == n for row, n in zip(data, expected)))
+            if ok:
+                return data
+            last_err = "word counts do not match"
+        except Exception as e:
+            last_err = str(e)
+        prompt = prompt + f"\n\nPrevious answer was wrong ({last_err}). Fix it."
+    raise RuntimeError("Romanization failed: " + last_err)
 
-    # Replace any ./videos/01_example or ./videos/02_mritak import path with ./videos/03_malayalam_short
-    root_code = re.sub(r"\./videos/[^/\"']+", "./videos/03_malayalam_short", root_code)
-    root_code = re.sub(r"durationInFrames=\{[^}]+\}", f"durationInFrames={{{total_frames}}}", root_code)
-    with open(root_tsx_path, "w", encoding="utf-8") as f:
-        f.write(root_code)
 
-    tl_path = os.path.join(vid_dir, "timeline.ts")
-    if os.path.exists(tl_path):
-        tl_code = open(tl_path, "r", encoding="utf-8").read()
-        tl_code = re.sub(
-            r"(export\s+const\s+(?:TOTAL_FRAMES|DURATION_IN_FRAMES|FRAMES)\s*=\s*)\d+",
-            rf"\g<1>{total_frames}",
-            tl_code
-        )
-        with open(tl_path, "w", encoding="utf-8") as f:
-            f.write(tl_code)
+# ----------------------------------------------------------------------------
+# TELEGRAM
+# ----------------------------------------------------------------------------
+def tg_send(text):
+    if not BOT_TOKEN or not CHAT_ID:
+        print("TG (no token):", text[:200])
+        return
+    requests.post(f"{TG_BASE}/sendMessage", data={"chat_id": CHAT_ID, "text": text[:4000]}, timeout=30)
 
 
-def check_video_typescript_errors(ricks_code_dir):
-    """Check TypeScript errors ONLY inside src/videos/03_malayalam_short/."""
-    res = subprocess.run(["npx", "tsc", "--noEmit"], cwd=ricks_code_dir, capture_output=True, text=True)
-    if res.returncode == 0:
+def tg_send_photo(path, caption=""):
+    if not os.path.exists(path):
+        return
+    with open(path, "rb") as f:
+        requests.post(f"{TG_BASE}/sendPhoto", data={"chat_id": CHAT_ID, "caption": caption[:1000]},
+                      files={"photo": ("preview.jpg", f, "image/jpeg")}, timeout=120)
+
+
+def shrink_for_telegram(path):
+    if os.path.getsize(path) <= TG_MAX_VIDEO_BYTES:
+        return path
+    small = os.path.join(WORK_DIR, "telegram_small.mp4")
+    run_ok(f'ffmpeg -y -i "{path}" -c:v libx264 -crf 28 -preset veryfast -vf "scale=720:1280" '
+           f'-c:a aac -b:a 96k "{small}"')
+    return small
+
+
+def tg_send_video_for_approval(path, caption):
+    send_path = shrink_for_telegram(path)
+    keyboard = {"inline_keyboard": [
+        [{"text": "✅ Approve & Upload to YouTube", "callback_data": "approve_yt"}],
+        [{"text": "✏️ Modify Story", "callback_data": "modify_req"}],
+        [{"text": "🎭 Change Animation Style", "callback_data": "open_style_menu"}],
+    ]}
+    with open(send_path, "rb") as vf:
+        r = requests.post(f"{TG_BASE}/sendVideo",
+                          data={"chat_id": CHAT_ID, "caption": caption[:1000],
+                                "reply_markup": json.dumps(keyboard)},
+                          files={"video": ("preview.mp4", vf, "video/mp4")}, timeout=600)
+    print("sendVideo:", r.status_code, r.text[:200])
+
+
+def tg_get_updates(offset):
+    r = requests.get(f"{TG_BASE}/getUpdates",
+                     params={"timeout": 50, "offset": offset}, timeout=70)
+    return r.json().get("result", [])
+
+
+def tg_answer_callback(cq_id):
+    requests.post(f"{TG_BASE}/answerCallbackQuery", data={"callback_query_id": cq_id}, timeout=20)
+
+
+# ----------------------------------------------------------------------------
+# VOICE + TIMING (sentence = one beat; word times from edge-tts when they line up)
+# ----------------------------------------------------------------------------
+async def tts_clip(text, out_mp3):
+    comm = edge_tts.Communicate(text, VOICE, rate="+0%")
+    events = []
+    with open(out_mp3, "wb") as f:
+        async for chunk in comm.stream():
+            if chunk["type"] == "audio":
+                f.write(chunk["data"])
+            elif chunk["type"] == "WordBoundary":
+                events.append((chunk["offset"] / 1e7, chunk["duration"] / 1e7))
+    return events
+
+
+async def build_voice_and_beats(sentences, romanized, work_dir):
+    clips_dir = os.path.join(work_dir, "clips")
+    os.makedirs(clips_dir, exist_ok=True)
+    list_path = os.path.join(work_dir, "concat.txt")
+    beats = []
+    t = 0.0
+    with open(list_path, "w", encoding="utf-8") as cf:
+        for i, (sent, manglish) in enumerate(zip(sentences, romanized)):
+            clean = re.sub(r'["“”]', "", sent).strip()
+            mp3 = os.path.join(clips_dir, f"s{i:02d}.mp3")
+            events = await tts_clip(clean, mp3)
+            dur = get_audio_duration(mp3)
+            tokens = sent.split()
+            if len(events) == len(tokens):
+                spans = [(s, min(s + d, dur)) for s, d in events]
+            else:  # fallback: split the sentence by character length
+                weights = [max(1, len(tok)) for tok in tokens]
+                total_w = float(sum(weights))
+                spans, acc = [], 0.0
+                for w in weights:
+                    spans.append((acc / total_w * dur, (acc + w) / total_w * dur))
+                    acc += w
+            words = [(manglish[j], round(t + s, 3), round(t + max(e, s + 0.12), 3))
+                     for j, (s, e) in enumerate(spans)]
+            beats.append({"name": f"b{i:02d}", "start": round(t, 3), "end": round(t + dur, 3),
+                          "text": sent, "words": words})
+            cf.write(f"file '{os.path.abspath(mp3)}'\n")
+            t += dur
+    voice_wav = os.path.join(work_dir, "voice.wav")
+    run_ok(f'ffmpeg -y -f concat -safe 0 -i "{list_path}" -ar 44100 -ac 1 "{voice_wav}"')
+    return voice_wav, beats, round(t, 3)
+
+
+# ----------------------------------------------------------------------------
+# GENERATED ENGINE FILES (deterministic parts written by code, not by Gemini)
+# ----------------------------------------------------------------------------
+def timeline_ts(beats, voice_end):
+    words, caps = [], []
+    shot_real, shot_start = {}, {}
+    for b in beats:
+        shot_real[b["name"]] = round(b["start"], 3)
+        shot_start[b["name"]] = int(round(b["start"] * FPS))
+        first = len(words)
+        words.extend([w[0], w[1], w[2]] for w in b["words"])
+        last = len(words) - 1
+        i = first
+        while i <= last:
+            j = min(i + 2, last)           # 1 to 3 words per caption, never across beats
+            caps.append([i, j])
+            i = j + 1
+    total = int(math.ceil(voice_end * FPS))
+    js = lambda x: json.dumps(x, ensure_ascii=False)
+    return (
+        "// GENERATED by the bot from the voiceover timing. Do not edit by hand.\n"
+        "export const FPS = 30;\n"
+        f"export const OLD_TOTAL = {total};\n"
+        f"export const WORDS: [string, number, number][] = {js(words)};\n"
+        f"export const CAPS: [number, number][] = {js(caps)};\n"
+        f"export const SHOT_START: Record<string, number> = {js(shot_start)};\n"
+        f"export const SHOT_REAL: Record<string, number> = {js(shot_real)};\n"
+        "export const WORDS_REAL: [string, number, number][] = WORDS;\n"
+        f"export const END_REAL = {voice_end};\n"
+        f"export const VOICE_END = {voice_end};\n"
+        f"export const WARP: [number, number][] = [[0, 0], [{voice_end}, {voice_end}]];\n"
+        "export const warp = (t: number) => t;\n"
+    )
+
+
+SFX_TS = (
+    "// No sound effects yet (generated). Add cues here later.\n"
+    "import type {Sfx} from '../../engine/audio/sfx_api';\n"
+    "export const SFX: Sfx[] = [];\n"
+)
+
+
+def read_text(path, limit=None):
+    if not os.path.exists(path):
         return ""
-    combined = res.stdout + "\n" + res.stderr
-    video_errs = []
-    capture = False
-    for line in combined.splitlines():
-        if "src/videos/03_malayalam_short/" in line:
-            capture = True
-            video_errs.append(line)
-        elif capture and (line.startswith(" ") or line.startswith("\t")):
-            video_errs.append(line)
-        else:
-            capture = False
-    return "\n".join(video_errs)[-2500:]
+    txt = open(path, "r", encoding="utf-8").read()
+    return txt if limit is None else txt[:limit]
 
 
-def load_ricks_skill_context(ricks_dir, ricks_code_dir):
-    """Load SKILL.md, references, character/environment libraries, and working 02_mritak template."""
-    ctx_parts = []
-
-    skill_md = os.path.join(ricks_dir, "SKILL.md")
-    if os.path.exists(skill_md):
-        ctx_parts.append("=== ricks-clips/SKILL.md ===\n" + open(skill_md, "r", encoding="utf-8").read()[:4000])
-
-    for ref_name in ["02_STORY_FORMULA.md", "03_CAMERA_GRAMMAR.md", "04_SHAPE_GUIDE.md", "10_STABILITY.md"]:
-        rp = os.path.join(ricks_dir, "references", ref_name)
-        if os.path.exists(rp):
-            ctx_parts.append(f"=== references/{ref_name} ===\n" + open(rp, "r", encoding="utf-8").read()[:2500])
-
-    for lib_rel in ["library/characters/CHARACTERS.md", "library/environments/ENVIRONMENTS.md"]:
-        lp = os.path.join(ricks_dir, lib_rel)
-        if os.path.exists(lp):
-            ctx_parts.append(f"=== {lib_rel} ===\n" + open(lp, "r", encoding="utf-8").read()[:4000])
-
-    # Load exact working code from 02_mritak + engine type definitions so Gemini knows every valid type & export
-    code_rels = [
-        "src/videos/02_mritak/timeline.ts",
+def base_context():
+    """FULL text of the engine files the model must match. No truncation: cut-off types cause TS errors."""
+    rels = [
+        "src/engine/core/clock.ts",
+        "src/engine/core/staging.ts",
+        "src/engine/camera/takes_api.ts",
+        "src/engine/chars/rig.tsx",
+        "src/engine/chars/charparts.ts",
+        "src/engine/kits/downtown/street.tsx",
+        "src/engine/kits/india/indiaData.ts",
+        "src/engine/kits/india/azamgarh.tsx",
+    ]
+    examples = [
         "src/videos/02_mritak/stage.ts",
         "src/videos/02_mritak/takes.ts",
-        "src/videos/02_mritak/set.tsx",
         "src/videos/01_example/set.tsx",
-        "src/engine/core/staging.ts",
-        "src/engine/chars_full/charparts.ts",
-        "src/engine/kits/india/indiaData.ts",
-        "src/engine/kits/downtown/townData.ts"
+        "src/videos/01_example/stage.ts",
     ]
-    for rel in code_rels:
-        cp = os.path.join(ricks_code_dir, rel)
-        if os.path.exists(cp):
-            ctx_parts.append(f"=== code/{rel} ===\n" + open(cp, "r", encoding="utf-8").read()[:5500])
+    parts = []
+    for rel in examples + rels:
+        txt = read_text(os.path.join(CODE_DIR, rel))
+        if txt:
+            parts.append(f"=== {rel} ===\n{txt}")
+    skill_md = read_text(os.path.join(RICKS_DIR, "SKILL.md"), 6000)
+    chars_md = read_text(os.path.join(RICKS_DIR, "library", "characters", "CHARACTERS.md"))
+    parts.append("=== SKILL.md (excerpt) ===\n" + skill_md)
+    parts.append("=== CHARACTERS.md ===\n" + chars_md)
+    return "\n\n".join(parts)
 
-    return "\n\n".join(ctx_parts)
 
+GEN_PROMPT = """You are writing the scene for a Malayalam 3D cartoon short using the Ricks-clips engine (Three.js + React Three Fiber + Remotion, TypeScript).
 
-async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur):
-    if not os.path.exists(RICKS_CODE_DIR):
-        raise RuntimeError(f"ricks-clips not extracted at {RICKS_CODE_DIR}.")
-
-    if not os.path.exists(os.path.join(RICKS_CODE_DIR, "node_modules")):
-        send_tg_message("📦 Rick's Clips Remotion പാക്കേജുകൾ ഇൻസ്റ്റാൾ ചെയ്യുന്നു...")
-        run_cmd("npm install --no-audit --no-fund", cwd=RICKS_CODE_DIR)
-
-    ensure_r3f_jsx_types(RICKS_CODE_DIR)
-
-    # Create fresh video workspace copied from 02_mritak so look.ts, sfx.ts, solids.ts, ENGINE, tsconfig.json exist
-    vid_dir = os.path.join(RICKS_CODE_DIR, "src", "videos", "03_malayalam_short")
-    if os.path.exists(vid_dir):
-        shutil.rmtree(vid_dir)
-    shutil.copytree(os.path.join(RICKS_CODE_DIR, "src", "videos", "02_mritak"), vid_dir)
-
-    public_dir = os.path.join(RICKS_CODE_DIR, "public")
-    os.makedirs(public_dir, exist_ok=True)
-    shutil.copy(voice_full, os.path.join(public_dir, "malayalam_voice.mp3"))
-
-    total_frames = max(90, int(round(total_dur * 30)))
-    skill_context = load_ricks_skill_context(RICKS_DIR, RICKS_CODE_DIR)
-
-    base_prompt = f"""
-You are executing the `ricks-clips` animation skill inside `code/src/videos/03_malayalam_short/`.
-Read the `SKILL.md`, `references/`, `CHARACTERS.md`, `ENVIRONMENTS.md`, and the working `02_mritak` files below.
-Your job is to dynamically write the 4 video files (`timeline.ts`, `stage.ts`, `takes.ts`, `set.tsx`) tailored 100% to the Malayalam story provided—whether the story is set in a classroom, ocean, sky, village, home, shop, or anywhere else!
-
-### OUTPUT FORMAT (MANDATORY):
-Output each of the 4 files wrapped in exact markers:
-===FILE: timeline.ts===
-// code
-===END===
-
+## OUTPUT FORMAT (mandatory)
+Output exactly these three files, each wrapped in markers, nothing else:
 ===FILE: stage.ts===
-// code
+...code...
 ===END===
-
 ===FILE: takes.ts===
-// code
+...code...
 ===END===
-
 ===FILE: set.tsx===
-// code
+...code...
 ===END===
 
-### STRICT RULES (DO NOT BREAK):
-1. **DYNAMIC STORY ADAPTATION (NO DEMO LEFTOVERS):**
-   - Completely replace the `02_mritak` / `01_example` scene with the exact environment, characters, props, and actions described in the Malayalam story below!
-   - Do NOT leave any English demo text (`"a test"`, `"watch him wave"`, etc.)—keep captions/phrases text empty (`""` or `[]`).
-   - Span `0` to `{total_frames}` frames (`{total_dur}` seconds at 30 fps) matching the exact sentence timestamps in `SCENES_TIMING`.
-2. **EXACT ENGINE TYPES (`tsc --noEmit` MUST PASS):**
-   - Preserve the exact exported function/constant names and signatures from `02_mritak` (`timeline.ts`, `stage.ts`, `takes.ts`, `set.tsx`).
-   - In `stage.ts`, use ONLY valid string literals defined in `staging.ts`, `charparts.ts`, `CHARACTERS.md`, and `02_mritak/stage.ts` for `Who`, `Expr`, `ActName`, and kit FX types!
-   - Build any custom story props or environment geometry (e.g., classroom desk & water glass, ocean waves, sky clouds, trees, furniture) cleanly inside `set.tsx` using standard Three.js JSX (`<group>`, `<mesh>`, `<boxGeometry>`, `<cylinderGeometry>`, `<planeGeometry>`, `<sphereGeometry>`, `<meshStandardMaterial>`, `<meshPhysicalMaterial>`) alongside or instead of the built-in kits (`IndiaSet`, `DowntownStreet`, `GroceryStore`) as appropriate for the story!
-   - In `takes.ts`, position cameras cleanly facing the characters and props with zero wall/object obstructions.
+## BEATS (one beat per spoken sentence; times in seconds)
+Each beat name is exactly the key you must use. Beat text is the Malayalam sentence the viewer hears.
+<<BEATS>>
 
-### MALAYALAM STORY & EXACT SENTENCE TIMINGS:
-{json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
+## HARD RULES
+1. Build the scene that the Malayalam beat texts describe: the setting, the people, the props and their actions. Invent details that follow the story; no English text in the scene.
+2. stage.ts: export TOTAL, shotAt, stage and type Stage exactly as in the example. stage(f) must return a valid Stage for every frame 0..TOTAL-1 with a default case. Switch on shotAt(f).name, using ONLY the beat names listed above.
+3. Timing: import SHOT_REAL from './timeline' and use numbers from it (for example SHOT_REAL['b03'] + 0.5). Do NOT use the T() or W() helpers from core/clock: they match words by Latin letters and cannot find Malayalam words.
+4. takes.ts: export PROPS, TAKES, KICKS, WHIPS, FLASHES with the same shapes as the 02_mritak example. Use the beat names above. Every shot must frame the subject with the face inside the frame, no camera inside geometry.
+5. set.tsx: export useSetData, SetBefore and SetAfter with the same signatures as the 01_example set. Do NOT export AUDIO; the bot adds it. Build props with standard Three.js JSX (group, mesh, boxGeometry, cylinderGeometry, planeGeometry, sphereGeometry, meshStandardMaterial), or reuse the india kit if the story is set in India.
+6. Use ONLY identifiers that exist in the source below (character ids like 'lalbihari', 'chacha', 'gramin1'... from charparts; Expr/ActName/Who strings from staging.ts and charparts.ts). Check each one.
+7. Nothing in these files may be an English demo leftover.
+8. The code must pass `tsc` with the project tsconfig (strict is off).
 
-### RICKS-CLIPS SKILL DOCS, LIBRARIES & WORKING TEMPLATE:
-{skill_context}
+## SOURCE (full text of the engine and two working examples)
+<<CONTEXT>>
 """
-    send_tg_message("🎬 Rick's Clips സ്കിൽ ഉപയോഗിച്ച് കഥയ്ക്കനുസരിച്ചുള്ള സീനുകളും ക്യാരക്ടറുകളും ബാക്ക്ഗ്രൗണ്ടും നിർമ്മിക്കുന്നു...")
 
-    current_prompt = base_prompt
-    for attempt in range(3):
-        raw = call_gemini_text(current_prompt, expect_json=False)
-        files_map = parse_file_blocks(raw)
 
-        for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx"]:
-            if fname in files_map and len(files_map[fname]) > 20:
-                with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
-                    f.write(files_map[fname])
+def generate_scene_files(beats, feedback=""):
+    beats_json = json.dumps([{"name": b["name"], "start": round(b["start"], 3),
+                              "end": round(b["end"], 3), "text": b["text"]} for b in beats],
+                            ensure_ascii=False, indent=1)
+    prompt = GEN_PROMPT.replace("<<BEATS>>", beats_json).replace("<<CONTEXT>>", base_context())
+    if feedback:
+        prompt += ("\n\n## PREVIOUS ATTEMPT FAILED THESE CHECKS. Fix every item and return all three files:\n"
+                   + feedback[:6000])
+    files = parse_file_blocks(gemini_text(prompt))
+    for name in ("stage.ts", "takes.ts", "set.tsx"):
+        if len(files.get(name, "")) < 40:
+            raise RuntimeError(f"Gemini did not return {name}")
+    return files
 
-        wire_root_to_dynamic_video(RICKS_CODE_DIR, vid_dir, total_frames)
-        ts_err = check_video_typescript_errors(RICKS_CODE_DIR)
-        if not ts_err and len(files_map) >= 3:
-            print(f"Rick's Clips TypeScript check passed cleanly on attempt {attempt + 1}!")
-            break
 
-        print(f"Attempt {attempt + 1} TypeScript errors:\n{ts_err}")
-        if attempt == 2:
-            raise RuntimeError(f"Rick's Clips compilation failed after 3 attempts:\n{ts_err[:900]}")
+def write_story_workspace(beats, voice_wav, timeline, files):
+    if os.path.exists(STORY_DIR):
+        shutil.rmtree(STORY_DIR)
+    shutil.copytree(BASE_STORY_DIR, STORY_DIR)
+    # the template's solids/look/tsconfig/ENGINE stay; the story files below replace the demo ones
+    with open(os.path.join(STORY_DIR, "timeline.ts"), "w", encoding="utf-8") as f:
+        f.write(timeline)
+    with open(os.path.join(STORY_DIR, "sfx.ts"), "w", encoding="utf-8") as f:
+        f.write(SFX_TS)
+    set_src = files["set.tsx"].rstrip() + (
+        f"\n\n// Voice file the render plays (bot writes it to public/{VOICE_REL})\n"
+        f"export const AUDIO: {{voice: string | null; bed: string | null}} = {{voice: '{VOICE_REL}', bed: null}};\n")
+    files = dict(files, **{"set.tsx": set_src})
+    for name in ("stage.ts", "takes.ts", "set.tsx"):
+        with open(os.path.join(STORY_DIR, name), "w", encoding="utf-8") as f:
+            f.write(files[name].rstrip() + "\n")
+    public_voice = os.path.join(CODE_DIR, "public", VOICE_REL)
+    os.makedirs(os.path.dirname(public_voice), exist_ok=True)
+    shutil.copy(voice_wav, public_voice)
 
-        current_prompt = (
-            f"{base_prompt}\n\n"
-            f"### PREVIOUS ATTEMPT HAD TYPESCRIPT ERRORS IN `03_malayalam_short` — FIX ALL OF THESE:\n{ts_err}\n"
-            "Return all 4 files using ===FILE: name=== ... ===END=== markers."
-        )
 
-    root_tsx_path = os.path.join(RICKS_CODE_DIR, "src", "Root.tsx")
-    comp_match = re.search(r'id=["\']([^"\']+)["\']', open(root_tsx_path, encoding="utf-8").read())
-    comp_id = comp_match.group(1) if comp_match else "Video"
+# ----------------------------------------------------------------------------
+# CHECKS: TypeScript of THIS story only, then the skill's own gates
+# ----------------------------------------------------------------------------
+HARD_KINDS = ("LOGIC", "FLOOR", "CAMIN", "CAMFACE", "CROP", "OCCL", "FGBLOCK",
+              "CAMJUMP", "POP", "SNAP", "CAPWORDS", "CAPLEN", "CAPLANG", "CAPTIME",
+              "SFXVOL", "SFXFILE", "SFXTIME", "SFXSTACK")
 
-    # Send 3 quick preview stills in ~15s so you immediately see the generated scene before full video render completes
-    stills_dir = os.path.join(WORK_DIR, "stills")
+
+def check_story():
+    """Returns [] when the story is clean, else a list of error lines for the model.
+    The kit's own gates (gates.ts) are the check: they run the real stage/camera over every frame.
+    Plain `tsc` is NOT used: the engine itself reports ~300 JSX/type errors under tsc, which Remotion ignores."""
+    story_tsconfig = f"src/videos/{STORY_ID}/tsconfig.json"
+    gates = run(f"npx tsx --tsconfig {story_tsconfig} src/engine/check/gates.ts",
+                cwd=CODE_DIR, env=engine_env(), timeout=900)
+    out = gates.stdout + gates.stderr
+    hard_lines = [ln for ln in out.splitlines() if any(f" {k} " in ln for k in HARD_KINDS)]
+    passed = gates.returncode == 0 and "GATES: PASS" in out and not hard_lines
+    if passed:
+        return []
+    detail = "\n".join(hard_lines[:40]) or out[-2500:]
+    return ["CHECK FAILURES:\n" + detail]
+
+
+# ----------------------------------------------------------------------------
+# RENDER
+# ----------------------------------------------------------------------------
+def render_story(story_text, voice_wav, total_dur):
+    stills_dir = os.path.abspath(os.path.join(WORK_DIR, "stills"))
     os.makedirs(stills_dir, exist_ok=True)
-    still_paths = []
-    for idx, f_num in enumerate([5, total_frames // 2, max(10, total_frames - 10)]):
-        sp = os.path.abspath(os.path.join(stills_dir, f"s{idx}.jpg"))
-        try:
-            run_cmd(
-                f'npx remotion still src/index.ts "{comp_id}" "{sp}" --frame={f_num} --gl=swangle --scale=0.5',
-                cwd=RICKS_CODE_DIR
-            )
-            if os.path.exists(sp):
-                still_paths.append(sp)
-        except Exception as e:
-            print("Still preview skipped:", e)
+    total_frames = int(round(total_dur * FPS))
+    stills = []
+    for idx, frame in enumerate([5, total_frames // 2, max(10, total_frames - 10)]):
+        sp = os.path.join(stills_dir, f"s{idx}.jpg")
+        res = run(f'npx remotion still src/index.ts Video "{sp}" --frame={frame} --gl=swangle',
+                  cwd=CODE_DIR, env=engine_env(), timeout=600)
+        if res.returncode == 0 and os.path.exists(sp):
+            stills.append(sp)
+    if len(stills) == 3:
+        grid = os.path.join(stills_dir, "grid.jpg")
+        run_ok(f'ffmpeg -y -i "{stills[0]}" -i "{stills[1]}" -i "{stills[2]}" '
+               f'-filter_complex "hstack=inputs=3,scale=1620:-1" "{grid}"')
+        tg_send_photo(grid, "📸 സീൻ പ്രിവ്യൂ. ഫുൾ വീഡിയോ റെൻഡർ തുടങ്ങുന്നു...")
 
-    if len(still_paths) == 3:
-        grid_jpg = os.path.abspath(os.path.join(stills_dir, "stills_grid.jpg"))
-        run_cmd(
-            f'ffmpeg -y -i "{still_paths[0]}" -i "{still_paths[1]}" -i "{still_paths[2]}" '
-            f'-filter_complex "hstack=inputs=3" "{grid_jpg}"'
-        )
-        send_tg_photo(grid_jpg, "📸 സീൻ പ്രിവ്യൂ സ്റ്റിൽസ് തയ്യാറായി! ഫുൾ വീഡിയോ റെൻഡർ തുടങ്ങുന്നു...")
+    raw = os.path.abspath(os.path.join(WORK_DIR, "raw_silent.mp4"))
+    if os.path.exists(raw):
+        os.remove(raw)
+    tg_send(f"🎥 {total_frames} ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു. ഇതിന് ഏറെ സമയമെടുക്കും.")
+    run_ok(f'npx remotion render src/index.ts Video "{raw}" --codec h264 --concurrency=2',
+           cwd=CODE_DIR, env=engine_env())
 
-    raw_video = os.path.join(RICKS_CODE_DIR, "out_ricks_silent.mp4")
-    if os.path.exists(raw_video):
-        os.remove(raw_video)
-
-    send_tg_message(f"🎥 Rick's Clips എഞ്ചിനിൽ {total_frames} ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു (~8-12 മിനിറ്റ്)...")
-    run_cmd(
-        f'npx remotion render src/index.ts "{comp_id}" "{os.path.abspath(raw_video)}" '
-        f'--gl=swangle --scale=0.67 --concurrency=4',
-        cwd=RICKS_CODE_DIR
-    )
-
-    run_cmd(
-        f'ffmpeg -y -i "{raw_video}" -i "{voice_full}" '
-        f'-filter:v "scale=1080:1920:flags=lanczos" '
-        f'-map 0:v:0 -map 1:a:0 -c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
-    )
-
-    send_video_for_approval(
-        OUTPUT_VIDEO,
-        "🎬 Rick's Clips പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
-    )
+    os.makedirs(os.path.dirname(OUTPUT_VIDEO), exist_ok=True)
+    # video stream copied as is (no second encode); voice from the bot's own wav
+    run_ok(f'ffmpeg -y -i "{raw}" -i "{voice_wav}" -map 0:v:0 -map 1:a:0 '
+           f'-c:v copy -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"')
     return OUTPUT_VIDEO
 
 
-# ==============================================================================
-# ENGINE B: 2D CANVAS ENGINE (Fallback / Alternative Styles)
-# ==============================================================================
+# ----------------------------------------------------------------------------
+# ENGINE B: 2D CANVAS ENGINE (alternative styles)
+# ----------------------------------------------------------------------------
 def extract_json_obj(raw_text):
     m = re.search(r"```(?:json)?\s*\n(.*?)```", raw_text, re.DOTALL)
     txt = m.group(1).strip() if m else raw_text.strip()
@@ -479,7 +522,7 @@ Return ONLY valid JSON with a `"scenes"` array matching `SCENES_TIMING`.
 ### INPUT TIMED SENTENCES:
 {json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
 """
-    raw = call_gemini_text(prompt, expect_json=True)
+    raw = gemini_text(prompt, json_mode=True)
     parsed = extract_json_obj(raw)
     scenes = parsed.get("scenes", [])
     if not scenes:
@@ -590,40 +633,189 @@ server.close();
         f.write(render_mjs.strip())
 
 
-async def build_video_from_story(story_text, custom_audio_path=None, style="ricks-clips", test_mode=False):
-    if story_text.lower().startswith("fresh:"):
-        story_text = story_text.split(":", 1)[1].strip()
-
-    if os.path.exists(PROJECT_DIR):
-        shutil.rmtree(PROJECT_DIR)
+def render_2d_video(story_text, scenes_timing, voice_wav, total_dur, style):
     os.makedirs(PROJECT_DIR, exist_ok=True)
-
-    if custom_audio_path and os.path.exists(custom_audio_path):
-        voice_full = os.path.join(PROJECT_DIR, "voice_full.mp3")
-        shutil.copy(custom_audio_path, voice_full)
-        total_dur = get_audio_duration(voice_full)
-        scenes_timing = [{"index": 0, "text": story_text, "start": 0.0, "end": total_dur, "duration": total_dur}]
-    else:
-        voice_full, scenes_timing, total_dur, was_cached = await generate_sentence_audios(story_text, PROJECT_DIR)
-        if was_cached:
-            send_tg_message("⚡ സേവ് ചെയ്ത പഴയ മലയാളം ഓഡിയോ ഉപയോഗിക്കുന്നു...")
-        else:
-            send_tg_message(f"🎙️ Edge-TTS വഴി മലയാളം ഓഡിയോ തയ്യാറാക്കി (Style: {style})...")
-
-    if style == "ricks-clips":
-        return await build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur)
-
-    total_frames = max(60, int(round(total_dur * 30)))
+    total_frames = max(60, int(round(total_dur * FPS)))
     scenes_data = plan_scenes_json(story_text, scenes_timing, style)
     html_code = build_kerala_puppet_html(scenes_data, total_dur, style=style)
     with open(os.path.join(PROJECT_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_code)
-
     build_render_script(PROJECT_DIR)
-    run_cmd(f"node render_2d.mjs {total_frames}", cwd=PROJECT_DIR)
-    run_cmd(
-        f'ffmpeg -y -framerate 30 -i "{PROJECT_DIR}/frames/f%04d.jpg" -i "{voice_full}" '
+    run_ok(f"node render_2d.mjs {total_frames}", cwd=PROJECT_DIR)
+    os.makedirs(os.path.dirname(OUTPUT_VIDEO), exist_ok=True)
+    run_ok(
+        f'ffmpeg -y -framerate {FPS} -i "{PROJECT_DIR}/frames/f%04d.jpg" -i "{voice_wav}" '
         f'-c:v libx264 -pix_fmt yuv420p -crf 18 -c:a aac -b:a 192k -shortest "{OUTPUT_VIDEO}"'
     )
-    send_video_for_approval(OUTPUT_VIDEO, f"🎬 2D പ്രിവ്യൂ ({style}) തയ്യാറായി!")
+    tg_send_video_for_approval(OUTPUT_VIDEO, f"🎬 2D പ്രിവ്യൂ ({style}) തയ്യാറായി!")
     return OUTPUT_VIDEO
+
+
+# ----------------------------------------------------------------------------
+# PIPELINE
+# ----------------------------------------------------------------------------
+def build_video_from_story(story_text, style="ricks-clips"):
+    story_text = story_text.strip()
+    if not story_text:
+        raise RuntimeError("സ്ക്രിപ്റ്റ് ശൂന്യമാണ്.")
+
+    h = story_hash(story_text)
+    cache = os.path.join(CACHE_DIR, f"story_{h}")
+    cache_json = os.path.join(cache, "beats.json")
+    cache_wav = os.path.join(cache, "voice.wav")
+    sentences = split_sentences(story_text)
+
+    if os.path.exists(cache_json) and os.path.exists(cache_wav):
+        tg_send("⚡ സേവ് ചെയ്ത വോയ്‌സ് ഉപയോഗിക്കുന്നു.")
+        cached = json.load(open(cache_json, encoding="utf-8"))
+        beats, voice_end = cached["beats"], cached["voice_end"]
+        voice_wav = cache_wav
+    else:
+        tg_send("🎙️ മലയാളം വോയ്‌സ് തയ്യാറാക്കുന്നു...")
+        romanized = romanize_sentences(sentences)
+        work = os.path.join(WORK_DIR, "voice")
+        shutil.rmtree(work, ignore_errors=True)
+        os.makedirs(work, exist_ok=True)
+        voice_wav, beats, voice_end = asyncio.run(build_voice_and_beats(sentences, romanized, work))
+        os.makedirs(cache, exist_ok=True)
+        shutil.copy(voice_wav, cache_wav)
+        with open(cache_json, "w", encoding="utf-8") as f:
+            json.dump({"beats": beats, "voice_end": voice_end}, f, ensure_ascii=False)
+        voice_wav = cache_wav
+
+    if style == "ricks-clips":
+        return build_ricks_video(story_text, voice_wav, beats, voice_end)
+
+    scenes_timing = [{"index": i, "text": b["text"], "start": b["start"], "end": b["end"],
+                      "duration": round(b["end"] - b["start"], 3)} for i, b in enumerate(beats)]
+    if os.path.exists(PROJECT_DIR):
+        shutil.rmtree(PROJECT_DIR)
+    return render_2d_video(story_text, scenes_timing, voice_wav, voice_end, style)
+
+
+def build_ricks_video(story_text, voice_wav, beats, voice_end):
+    if not os.path.exists(BASE_STORY_DIR):
+        raise RuntimeError(f"Ricks-clips code not found at {CODE_DIR}")
+    if not os.path.exists(os.path.join(CODE_DIR, "node_modules")):
+        tg_send("📦 Remotion പാക്കേജുകൾ ഇൻസ്റ്റാൾ ചെയ്യുന്നു...")
+        run_ok("npm install --no-audit --no-fund", cwd=CODE_DIR, timeout=1200)
+
+    timeline = timeline_ts(beats, voice_end)
+    tg_send("🎬 കഥയ്ക്കനുസരിച്ച് സീനും ക്യാരക്ടറുകളും ഉണ്ടാക്കുന്നു...")
+
+    feedback = ""
+    for attempt in range(1, 4):
+        files = generate_scene_files(beats, feedback)
+        write_story_workspace(beats, voice_wav, timeline, files)
+        problems = check_story()
+        if not problems:
+            print(f"Checks passed on attempt {attempt}")
+            break
+        feedback = "\n\n".join(problems)
+        print(f"Attempt {attempt} failed:\n{feedback[:1500]}")
+        if attempt == 3:
+            tg_send("❌ സീൻ പരിശോധനയിൽ പരാജയപ്പെട്ടു. റെൻഡർ ചെയ്തില്ല.\n\n" + feedback[:3000])
+            raise RuntimeError("checks failed after 3 attempts")
+
+    video = render_story(story_text=None, voice_wav=voice_wav, total_dur=voice_end)
+    tg_send_video_for_approval(
+        video, "🎬 പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക.")
+    return video
+
+
+# ----------------------------------------------------------------------------
+# YOUTUBE (not implemented here: needs Google OAuth; see note in the answer)
+# ----------------------------------------------------------------------------
+def upload_to_youtube(video_path):
+    raise NotImplementedError("YouTube upload is not wired in this file yet.")
+
+
+# ----------------------------------------------------------------------------
+# TELEGRAM LOOP (this was missing: nothing used to read messages or buttons)
+# ----------------------------------------------------------------------------
+HELP = ("🎬 Ricks-clips ബോട്ട്\n\n"
+        "• സ്ക്രിപ്റ്റ് നേരിട്ട് അയയ്ക്കുക → വീഡിയോ ഉണ്ടാക്കും\n"
+        "• 'ഐഡിയ: ...' എന്ന് തുടങ്ങിയാൽ ആദ്യം സ്ക്രിപ്റ്റ് എഴുതും\n"
+        "• 🎭 ബട്ടൺ വഴി സ്റ്റൈൽ മാറ്റാം (Ricks Clips 3D / Kerala Puppet 2D)\n"
+        "• Approve അമർത്തിയാൽ YouTube-ലേക്ക് പോകും")
+
+
+def handle_update(u, state):
+    if "callback_query" in u:
+        cq = u["callback_query"]
+        tg_answer_callback(cq["id"])
+        if str(cq["message"]["chat"]["id"]) != CHAT_ID:
+            return
+        if cq["data"] == "approve_yt":
+            if not state.get("last_video"):
+                tg_send("ഒരു വീഡിയോയും ഇല്ല.")
+                return
+            try:
+                upload_to_youtube(state["last_video"])
+                tg_send("✅ YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്തു.")
+            except NotImplementedError as e:
+                tg_send(f"⚠️ {e}")
+        elif cq["data"] == "modify_req":
+            state["awaiting_modify"] = True
+            tg_send("പുതിയ സ്ക്രിപ്റ്റ് അയയ്ക്കുക.")
+        elif cq["data"] == "open_style_menu":
+            keyboard = {"inline_keyboard": [
+                [{"text": "🎨 Ricks Clips (3D)", "callback_data": "style_ricks-clips"}],
+                [{"text": "🖼️ Kerala Puppet (2D)", "callback_data": "style_kerala-puppet"}],
+            ]}
+            requests.post(f"{TG_BASE}/sendMessage", data={
+                "chat_id": CHAT_ID, "text": "ഏത് സ്റ്റൈലിൽ ഉണ്ടാക്കണം?",
+                "reply_markup": json.dumps(keyboard)}, timeout=30)
+        elif cq["data"].startswith("style_"):
+            state["style"] = cq["data"][len("style_"):]
+            tg_send(f"✅ സ്റ്റൈൽ: {state['style']}. അടുത്ത സ്ക്രിപ്റ്റ് മുതൽ ഇത് ഉപയോഗിക്കും.")
+        return
+
+    msg = u.get("message")
+    if not msg or str(msg["chat"]["id"]) != CHAT_ID:
+        return
+    text = (msg.get("text") or "").strip()
+    if not text:
+        return
+    if text in ("/start", "/help"):
+        tg_send(HELP)
+        return
+    if state.get("busy"):
+        tg_send("ഒരു വീഡിയോ ഇപ്പോൾ ഉണ്ടാക്കുകയാണ്. കഴിയുമ്പോൾ അറിയിക്കാം.")
+        return
+
+    state["busy"] = True
+    try:
+        state["awaiting_modify"] = False
+        if text.lower().startswith(("idea:", "ഐഡിയ:")):
+            idea = text.split(":", 1)[1].strip()
+            text = script_from_idea(idea)
+            tg_send("📝 സ്ക്രിപ്റ്റ്:\n\n" + text)
+        state["last_video"] = build_video_from_story(text, style=state.get("style", "ricks-clips"))
+    except Exception as e:
+        print("ERROR:", e)
+        tg_send("❌ പിശക്:\n" + str(e)[:3500])
+    finally:
+        state["busy"] = False
+
+
+def main():
+    if not BOT_TOKEN or not CHAT_ID:
+        sys.exit("CARTOON_BOT_TOKEN, TELEGRAM_CHAT_ID എന്നിവ environment-ൽ സെറ്റ് ചെയ്യുക.")
+    state = {}
+    offset = None
+    print("Bot running...")
+    while True:
+        try:
+            updates = tg_get_updates(offset)
+        except Exception as e:
+            print("getUpdates failed:", e)
+            time.sleep(5)
+            continue
+        for u in updates:
+            offset = u["update_id"] + 1
+            handle_update(u, state)
+
+
+if __name__ == "__main__":
+    main()
