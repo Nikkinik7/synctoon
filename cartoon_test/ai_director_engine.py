@@ -413,7 +413,7 @@ Each beat name is exactly the key you must use. Beat text is the Malayalam sente
 
 ## HARD RULES
 1. Build the scene that the Malayalam beat texts describe: the setting, the people, the props and their actions. Invent details that follow the story; no English text in the scene.
-2. stage.ts: export TOTAL, shotAt, stage and type Stage exactly as in the example (02_mritak/stage.ts). stage(f) must return a valid Stage for every frame 0..TOTAL-1 with a default case, and ALWAYS include at least 1-2 visible characters in `cast` standing on the floor (`y: 0`, `z` around `0` to `-2`) facing the camera! Switch on shotAt(f).name, using ONLY the beat names listed above.
+2. stage.ts: export TOTAL, shotAt, stage and type Stage exactly as in the example (02_mritak/stage.ts). Every Stage object returned by stage(f) MUST ALWAYS include `people: [...]` AND `cars: []` (even when there are no cars, `cars` MUST be an empty array `[]`, never undefined!), plus any required kit fields from `staging.ts`, with at least 1-2 visible characters in `people` standing on the floor (`y: 0`, `z` around `0` to `-2`) facing the camera. Switch on shotAt(f).name, using ONLY the beat names listed above.
 3. Timing: import SHOT_REAL from './timeline' and use numbers from it (for example SHOT_REAL['b03'] + 0.5). Do NOT use the T() or W() helpers from core/clock: they match words by Latin letters and cannot find Malayalam words.
 4. takes.ts: export PROPS, TAKES, KICKS, WHIPS, FLASHES with the same shapes as the 02_mritak example. Use the beat names above. Every shot must frame the subject with the face inside the frame, no camera inside geometry.
 5. set.tsx: export useSetData, SetBefore and SetAfter with the same signatures as the 02_mritak/set.tsx and 01_example/set.tsx. Do NOT export AUDIO; the bot adds it. Build props with standard Three.js JSX (group, mesh, boxGeometry, cylinderGeometry, planeGeometry, sphereGeometry, meshStandardMaterial), or reuse the india kit if the story is set in India.
@@ -440,6 +440,13 @@ def generate_scene_files(beats, feedback=""):
     return files
 
 
+def ensure_stage_cars_array(stage_code):
+    """Guarantee every Stage return object has `cars: []` so check_logic.ts never crashes on `st.cars.map`."""
+    if "cars:" not in stage_code:
+        stage_code = re.sub(r"(\bpeople\s*:\s*\[)", r"cars: [], \1", stage_code)
+    return stage_code
+
+
 def write_story_workspace(beats, voice_wav, timeline, files):
     if os.path.exists(STORY_DIR):
         shutil.rmtree(STORY_DIR)
@@ -449,10 +456,11 @@ def write_story_workspace(beats, voice_wav, timeline, files):
         f.write(timeline)
     with open(os.path.join(STORY_DIR, "sfx.ts"), "w", encoding="utf-8") as f:
         f.write(SFX_TS)
+    safe_stage = ensure_stage_cars_array(files["stage.ts"])
     set_src = files["set.tsx"].rstrip() + (
         f"\n\n// Voice file the render plays (bot writes it to public/{VOICE_REL})\n"
         f"export const AUDIO: {{voice: string | null; bed: string | null}} = {{voice: '{VOICE_REL}', bed: null}};\n")
-    files = dict(files, **{"set.tsx": set_src})
+    files = dict(files, **{"stage.ts": safe_stage, "set.tsx": set_src})
     for name in ("stage.ts", "takes.ts", "set.tsx"):
         with open(os.path.join(STORY_DIR, name), "w", encoding="utf-8") as f:
             f.write(files[name].rstrip() + "\n")
