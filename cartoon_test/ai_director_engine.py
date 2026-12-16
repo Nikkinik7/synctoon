@@ -4,6 +4,7 @@ import sys
 import time
 import json
 import shutil
+import hashlib
 import asyncio
 import subprocess
 import requests
@@ -19,8 +20,10 @@ SKILLS_DIR = "cartoon_test/claude-animation-skills-main"
 PROJECT_DIR = "cartoon_test/active_2d_short"
 OUTPUT_VIDEO = "cartoon_test/preview_output.mp4"
 WORK_DIR = "cartoon_test/work"
+CACHE_DIR = "cartoon_test/cache"
 
 os.makedirs(WORK_DIR, exist_ok=True)
+os.makedirs(CACHE_DIR, exist_ok=True)
 
 
 def get_gemini_keys():
@@ -53,7 +56,7 @@ def call_gemini_text(prompt, expect_json=False):
                 payload = {
                     "contents": [{"parts": [{"text": prompt}]}],
                     "generationConfig": {
-                        "temperature": 0.55,
+                        "temperature": 0.45,
                         "maxOutputTokens": 16384
                     }
                 }
@@ -131,7 +134,26 @@ def get_audio_duration(audio_path):
     return max(3.0, float(out))
 
 
+def story_hash(text):
+    norm = re.sub(r"\s+", " ", text.strip())
+    return hashlib.sha256(norm.encode("utf-8")).hexdigest()[:16]
+
+
 async def generate_sentence_audios(story_text, work_dir):
+    """Uses cached voiceover & timing if the exact story was already generated earlier."""
+    h = story_hash(story_text)
+    story_cache = os.path.join(CACHE_DIR, f"audio_{h}")
+    cached_mp3 = os.path.join(story_cache, "voice_full.mp3")
+    cached_json = os.path.join(story_cache, "timing.json")
+
+    if os.path.exists(cached_mp3) and os.path.exists(cached_json):
+        print(f"CACHE HIT for audio ({h})! Skipping Edge-TTS regeneration.")
+        with open(cached_json, "r", encoding="utf-8") as f:
+            meta = json.load(f)
+        dest_mp3 = os.path.join(work_dir, "voice_full.mp3")
+        shutil.copy(cached_mp3, dest_mp3)
+        return dest_mp3, meta["scenes_timing"], meta["total_dur"], True
+
     raw_sentences = [s.strip() for s in re.split(r'(?<=[.!?।])\s+', story_text.strip()) if s.strip()]
     if not raw_sentences:
         raw_sentences = [story_text.strip()]
@@ -159,7 +181,13 @@ async def generate_sentence_audios(story_text, work_dir):
 
     full_audio = os.path.join(work_dir, "voice_full.mp3")
     run_cmd(f'ffmpeg -y -f concat -safe 0 -i "{concat_list_path}" -c copy "{full_audio}"')
-    return full_audio, scenes_timing, round(current_t, 3)
+
+    os.makedirs(story_cache, exist_ok=True)
+    shutil.copy(full_audio, cached_mp3)
+    with open(cached_json, "w", encoding="utf-8") as f:
+        json.dump({"scenes_timing": scenes_timing, "total_dur": round(current_t, 3)}, f, ensure_ascii=False)
+
+    return full_audio, scenes_timing, round(current_t, 3), False
 
 
 def extract_json_obj(raw_text):
@@ -170,21 +198,16 @@ def extract_json_obj(raw_text):
 
 
 # ==============================================================================
-# ENGINE A: RICK'S CLIPS (Remotion + TSX + India/Grocery/Downtown Kits)
+# ENGINE A: RICK'S CLIPS (Remotion + TSX + Cache + Auto-TypeCheck)
 # ==============================================================================
 def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
-    """Ensure Root.tsx and timeline.ts match the exact audio frame count so Remotion never throws durationInFrames mismatch."""
     root_tsx_path = os.path.join(ricks_code_dir, "src", "Root.tsx")
     if os.path.exists(root_tsx_path):
         with open(root_tsx_path, "r", encoding="utf-8") as f:
             root_code = f.read()
 
-        if "02_mritak" in root_code:
-            root_code = root_code.replace("02_mritak", "03_malayalam_short")
-        elif "01_example" in root_code:
-            root_code = root_code.replace("01_example", "03_malayalam_short")
-
-        # Force durationInFrames={total_frames} on <Composition>
+        # Point whichever video folder Root.tsx imports to 03_malayalam_short
+        root_code = re.sub(r"\./videos/[^/\"']+", "./videos/03_malayalam_short", root_code)
         root_code = re.sub(
             r"durationInFrames=\{[^}]+\}",
             f"durationInFrames={{{total_frames}}}",
@@ -206,30 +229,20 @@ def patch_remotion_duration(ricks_code_dir, vid_dir, total_frames):
             f.write(tl_code)
 
 
-async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur):
+def check_typescript_errors(ricks_code_dir):
+    res = subprocess.run(["npx", "tsc", "--noEmit"], cwd=ricks_code_dir, capture_output=True, text=True)
+    if res.returncode != 0:
+        return (res.stdout + "\n" + res.stderr)[-2500:]
+    return ""
+
+
+async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur, force_fresh=False):
     if not os.path.exists(RICKS_CODE_DIR):
         raise RuntimeError(f"ricks-clips not extracted at {RICKS_CODE_DIR}. Please upload ricks-clips.skill and run Unzip workflow!")
 
     if not os.path.exists(os.path.join(RICKS_CODE_DIR, "node_modules")):
-        send_tg_message("📦 Rick's Clips Remotion പാക്കേജുകൾ ഇൻസ്റ്റാൾ ചെയ്യുന്നു (ആദ്യ തവണ മാത്രം)...")
+        send_tg_message("📦 Rick's Clips Remotion പാക്കേജുകൾ ഇൻസ്റ്റാൾ ചെയ്യുന്നു...")
         run_cmd("npm install --no-audit --no-fund", cwd=RICKS_CODE_DIR)
-
-    ref_files = {}
-    for rel in [
-        "src/videos/02_mritak/timeline.ts",
-        "src/videos/02_mritak/stage.ts",
-        "src/videos/02_mritak/takes.ts",
-        "src/videos/02_mritak/set.tsx",
-        "src/videos/02_mritak/look.ts",
-        "src/videos/02_mritak/sfx.ts",
-        "src/Root.tsx",
-        "../library/characters/CHARACTERS.md",
-        "../library/environments/ENVIRONMENTS.md"
-    ]:
-        p = os.path.join(RICKS_CODE_DIR, rel)
-        if os.path.exists(p):
-            with open(p, "r", encoding="utf-8") as f:
-                ref_files[rel] = f.read()[:3500]
 
     vid_dir = os.path.join(RICKS_CODE_DIR, "src", "videos", "03_malayalam_short")
     if os.path.exists(vid_dir):
@@ -241,35 +254,92 @@ async def build_ricks_clips_video(story_text, voice_full, scenes_timing, total_d
     shutil.copy(voice_full, os.path.join(public_dir, "malayalam_voice.mp3"))
 
     total_frames = max(90, int(round(total_dur * 30)))
+    h = story_hash(story_text)
+    tsx_cache_file = os.path.join(CACHE_DIR, f"ricks_{h}.json")
 
-    prompt = f"""
-You are a Remotion TypeScript/TSX Director working inside the `ricks-clips` engine (`src/videos/03_malayalam_short/`).
-Study the exact working reference files from `02_mritak` and the character/environment libraries below, and generate updated TypeScript files for our Malayalam story!
+    files_map = None
+    if not force_fresh and os.path.exists(tsx_cache_file):
+        print(f"CACHE HIT for Rick's Clips TSX ({h})! Zero Gemini API tokens used.")
+        send_tg_message("⚡ സേവ് ചെയ്ത Rick's Clips സീനുകൾ ഉപയോഗിക്കുന്നു (API ക്വാട്ട ലാഭിച്ചു)...")
+        with open(tsx_cache_file, "r", encoding="utf-8") as f:
+            files_map = json.load(f)
+        for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx"]:
+            if fname in files_map:
+                with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
+                    f.write(files_map[fname])
+        patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
+        if check_typescript_errors(RICKS_CODE_DIR):
+            files_map = None  # Re-generate if cached TSX has an error
 
-### CRITICAL RULES:
-1. Return ONLY a JSON object with keys: `"timeline.ts"`, `"stage.ts"`, `"takes.ts"`, `"set.tsx"`, `"look.ts"`, `"sfx.ts"`.
-2. Preserve all exact imports, exports, and TypeScript types from `02_mritak` so `tsc` and `remotion render` compile with ZERO errors!
-3. Total duration is `{total_dur}` seconds (`{total_frames}` frames at 30 fps). Make sure `timeline.ts` and `takes.ts` cover `0` to `{total_frames}` frames matching the sentence timestamps below.
-4. Pick the best matching environment kit (`india`, `grocery`, or `downtown`) and character outfits/poses from `CHARACTERS.md` & `ENVIRONMENTS.md`.
-5. Keep cameras clear of walls/obstacles and frame characters cleanly in 1080x1920 vertical 9:16.
+    if not files_map:
+        ref_files = {}
+        for rel in [
+            "src/videos/02_mritak/timeline.ts",
+            "src/videos/02_mritak/stage.ts",
+            "src/videos/02_mritak/takes.ts",
+            "src/videos/02_mritak/set.tsx",
+            "src/engine/chars_full/rig.tsx",
+            "src/engine/chars/rig.tsx",
+            "../library/characters/CHARACTERS.md",
+            "../library/environments/ENVIRONMENTS.md",
+            "../references/04_SHAPE_GUIDE.md"
+        ]:
+            p = os.path.join(RICKS_CODE_DIR, rel)
+            if os.path.exists(p):
+                with open(p, "r", encoding="utf-8") as f:
+                    ref_files[rel] = f.read()[:3800]
 
-### MALAYALAM STORY & TIMING:
+        base_prompt = f"""
+You are a Lead Remotion TypeScript/TSX Director in the `ricks-clips` engine (`src/videos/03_malayalam_short/`).
+Keep `look.ts` and `sfx.ts` untouched, and write complete, error-free replacement files for ONLY: `"timeline.ts"`, `"stage.ts"`, `"takes.ts"`, `"set.tsx"` that visually depict the EXACT Malayalam story below!
+
+### STORY-ACCURACY & VISUAL RULES:
+1. **NO DEMO/TEST CONTENT:** Completely replace the grocery store / "this is a test" scene! Set `captions` / `phrases` text to empty (`[]`) so no English text appears on screen.
+2. **EXACT SETTING & PROPS FROM THE MALAYALAM STORY:**
+   - Read every sentence in `SCENES_TIMING` carefully.
+   - If the story is in a **classroom** ("ക്ലാസ്സിൽ"), build an indoor classroom environment in `set.tsx` (warm cream walls, floor, green/black chalkboard on the back wall, teacher's wooden desk in front, classroom lighting—NOT an outdoor street or grocery store!).
+   - If a character **holds up a half-filled glass of water** ("മേശപ്പുറത്തിരുന്ന, പകുതി വെള്ളം നിറച്ച ഒരു ഗ്ലാസ് കയ്യിലെടുത്തു ഉയർത്തിപ്പിടിച്ചു"), build a clear 3D glass cylinder with translucent blue water (`height = 50%`) and attach/position it directly at the character's raised hand (`pose` raising the arm up during that timestamp!), and animate the arm lifting it from the desk!
+   - Include students / secondary characters sitting or watching when mentioned ("ക്ലാസ്സിലുണ്ടായിരുന്നവരെല്ലാം").
+3. **TYPESCRIPT STRICTNESS:**
+   - Keep the exact module exports, function signatures, and imports used in `02_mritak` and `rig.tsx` so `tsc --noEmit` passes with ZERO errors!
+   - Total frames = `{total_frames}` (`{total_dur}` seconds at 30 fps). Ensure `timeline.ts` and `takes.ts` span `0` to `{total_frames}`.
+4. Return ONLY a valid JSON object with keys: `"timeline.ts"`, `"stage.ts"`, `"takes.ts"`, `"set.tsx"`.
+
+### MALAYALAM STORY & EXACT TIMINGS:
 {json.dumps(scenes_timing, ensure_ascii=False, indent=2)}
 
-### REFERENCE FILES (`02_mritak` & Libraries):
+### ENGINE & REFERENCE FILES:
 {json.dumps(ref_files, ensure_ascii=False)}
 """
-    send_tg_message("🎬 Rick's Clips (Remotion Studio) സീനുകളും ക്യാമറ ടേക്കുകളും തയ്യാറാക്കുന്നു...")
-    raw = call_gemini_text(prompt, expect_json=True)
-    files_map = extract_json_obj(raw)
+        send_tg_message("🎬 കഥയ്ക്കനുസരിച്ചുള്ള ക്ലാസ്സ്‌റൂം / സീനുകളും പ്രോപ്സുകളും Rick's Clips-ൽ നിർമ്മിക്കുന്നു...")
 
-    for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx", "look.ts", "sfx.ts"]:
-        if fname in files_map and isinstance(files_map[fname], str) and len(files_map[fname]) > 20:
-            with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
-                f.write(files_map[fname])
+        current_prompt = base_prompt
+        for attempt in range(3):
+            raw = call_gemini_text(current_prompt, expect_json=True)
+            files_map = extract_json_obj(raw)
 
-    # Patch Root.tsx and timeline.ts with exact total_frames
-    patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
+            for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx"]:
+                if fname in files_map and isinstance(files_map[fname], str) and len(files_map[fname]) > 20:
+                    with open(os.path.join(vid_dir, fname), "w", encoding="utf-8") as f:
+                        f.write(files_map[fname])
+
+            patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
+            ts_err = check_typescript_errors(RICKS_CODE_DIR)
+            if not ts_err:
+                print(f"TypeScript check passed cleanly on attempt {attempt + 1}!")
+                with open(tsx_cache_file, "w", encoding="utf-8") as f:
+                    json.dump(files_map, f, ensure_ascii=False)
+                break
+
+            print(f"Attempt {attempt + 1} TypeScript errors:\n{ts_err}")
+            if attempt == 2:
+                raise RuntimeError(f"Remotion TSX compilation failed after 3 attempts:\n{ts_err[:800]}")
+
+            current_prompt = (
+                f"{base_prompt}\n\n"
+                f"### PREVIOUS ATTEMPT HAD TYPESCRIPT ERRORS — FIX ALL OF THESE:\n{ts_err}\n"
+                "Return the corrected full JSON object with the 4 files."
+            )
 
     root_tsx_path = os.path.join(RICKS_CODE_DIR, "src", "Root.tsx")
     comp_match = re.search(r'id=["\']([^"\']+)["\']', open(root_tsx_path, encoding="utf-8").read())
@@ -280,22 +350,11 @@ Study the exact working reference files from `02_mritak` and the character/envir
         os.remove(raw_video)
 
     send_tg_message(f"🎥 Rick's Clips എഞ്ചിനിൽ {total_frames} ഫ്രെയിമുകൾ റെൻഡർ ചെയ്യുന്നു (ഏകദേശം 2-3 മിനിറ്റ്)...")
-    try:
-        run_cmd(
-            f'npx remotion render src/index.ts "{comp_id}" "{os.path.abspath(raw_video)}" '
-            f'--gl=swangle --concurrency=2',
-            cwd=RICKS_CODE_DIR
-        )
-    except Exception as e:
-        print("Custom TSX render failed, falling back to patched 02_mritak baseline:", e)
-        for fname in ["timeline.ts", "stage.ts", "takes.ts", "set.tsx", "look.ts", "sfx.ts"]:
-            shutil.copy(os.path.join(RICKS_CODE_DIR, "src", "videos", "02_mritak", fname), os.path.join(vid_dir, fname))
-        patch_remotion_duration(RICKS_CODE_DIR, vid_dir, total_frames)
-        run_cmd(
-            f'npx remotion render src/index.ts "{comp_id}" "{os.path.abspath(raw_video)}" '
-            f'--gl=swangle --concurrency=2',
-            cwd=RICKS_CODE_DIR
-        )
+    run_cmd(
+        f'npx remotion render src/index.ts "{comp_id}" "{os.path.abspath(raw_video)}" '
+        f'--gl=swangle --concurrency=2',
+        cwd=RICKS_CODE_DIR
+    )
 
     run_cmd(
         f'ffmpeg -y -i "{raw_video}" -i "{voice_full}" '
@@ -304,15 +363,22 @@ Study the exact working reference files from `02_mritak` and the character/envir
 
     send_video_for_approval(
         OUTPUT_VIDEO,
-        "🎬 Rick's Clips (Remotion Studio) പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
+        "🎬 Rick's Clips (കഥയ്ക്കനുസരിച്ച് നിർമ്മിച്ചത്) പ്രിവ്യൂ വീഡിയോ തയ്യാറായി!\n\nYouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യാൻ 'Approve' അമർത്തുക."
     )
     return OUTPUT_VIDEO
 
 
 # ==============================================================================
-# ENGINE B: KERALA PUPPET 2D & MULTI-STYLE CANVAS ENGINE
+# ENGINE B: KERALA PUPPET 2D & MULTI-STYLE CANVAS ENGINE (With Scene Cache)
 # ==============================================================================
-def plan_scenes_json(story_text, scenes_timing, style):
+def plan_scenes_json(story_text, scenes_timing, style, force_fresh=False):
+    h = story_hash(story_text)
+    scene_cache_file = os.path.join(CACHE_DIR, f"scenes2d_{h}.json")
+    if not force_fresh and os.path.exists(scene_cache_file):
+        print(f"CACHE HIT for 2D scenes ({h})! Zero Gemini API tokens used.")
+        with open(scene_cache_file, "r", encoding="utf-8") as f:
+            return json.load(f)
+
     prompt = f"""
 You are a Malayalam 2D Puppet Animation Director.
 Break each timed sentence into a dynamic visual shot plan with varied camera angles (`wide_scene`, `two_shot_closeup`, `reaction_closeup`, `hands_insert`).
@@ -341,18 +407,18 @@ Return ONLY valid JSON with a `"scenes"` array matching the exact count and `sta
     {{
       "start": 0.0,
       "end": 4.2,
-      "setting": "kerala_village",
+      "setting": "classroom",
       "shot_type": "two_shot_closeup",
       "camera_motion": "push_in",
       "hero_role": "young_man",
-      "hero_pose": "talking_gesture",
+      "hero_pose": "holding_prop",
       "hero_expr": "happy",
       "hero_speaking": true,
-      "prop_in_hand": "tea_glass",
-      "secondary_role": "elder_man",
-      "secondary_expr": "happy",
+      "prop_in_hand": "water_glass",
+      "secondary_role": "school_boy",
+      "secondary_expr": "surprised",
       "secondary_speaking": false,
-      "symbol_badge": ""
+      "symbol_badge": "?"
     }}
   ]
 }}
@@ -366,6 +432,9 @@ Return ONLY valid JSON with a `"scenes"` array matching the exact count and `sta
         if i < len(scenes_timing):
             sc["start"] = scenes_timing[i]["start"]
             sc["end"] = scenes_timing[i]["end"]
+
+    with open(scene_cache_file, "w", encoding="utf-8") as f:
+        json.dump(scenes, f, ensure_ascii=False)
     return scenes
 
 
@@ -881,26 +950,34 @@ console.log(`Rendered ${totalFrames} 2D frames successfully.`);
 
 
 async def build_video_from_story(story_text, custom_audio_path=None, style="ricks-clips"):
+    force_fresh = False
+    if story_text.lower().startswith("fresh:"):
+        force_fresh = True
+        story_text = story_text.split(":", 1)[1].strip()
+
     if os.path.exists(PROJECT_DIR):
         shutil.rmtree(PROJECT_DIR)
     os.makedirs(PROJECT_DIR, exist_ok=True)
 
-    send_tg_message(f"🎙️ മലയാളം വോയിസ്ഓവറും സീൻ ടൈമിംഗും തയ്യാറാക്കുന്നു (Style: {style})...")
     if custom_audio_path and os.path.exists(custom_audio_path):
         voice_full = os.path.join(PROJECT_DIR, "voice_full.mp3")
         shutil.copy(custom_audio_path, voice_full)
         total_dur = get_audio_duration(voice_full)
         scenes_timing = [{"index": 0, "text": story_text, "start": 0.0, "end": total_dur, "duration": total_dur}]
     else:
-        voice_full, scenes_timing, total_dur = await generate_sentence_audios(story_text, PROJECT_DIR)
+        voice_full, scenes_timing, total_dur, was_cached = await generate_sentence_audios(story_text, PROJECT_DIR)
+        if was_cached:
+            send_tg_message("⚡ സേവ് ചെയ്ത മലയാളം ഓഡിയോ ഉപയോഗിക്കുന്നു (TTS വീണ്ടും ഉണ്ടാക്കിയില്ല)...")
+        else:
+            send_tg_message(f"🎙️ മലയാളം വോയിസ്ഓവറും സീൻ ടൈമിംഗും തയ്യാറാക്കി (Style: {style})...")
 
     if style == "ricks-clips":
-        return await build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur)
+        return await build_ricks_clips_video(story_text, voice_full, scenes_timing, total_dur, force_fresh=force_fresh)
 
     total_frames = max(60, int(round(total_dur * 30)))
 
     send_tg_message(f"🎨 '{style}' 2D ആനിമേഷൻ സീനുകളും ഷോട്ട് ആംഗിളുകളും തയ്യാറാക്കുന്നു...")
-    scenes_data = plan_scenes_json(story_text, scenes_timing, style)
+    scenes_data = plan_scenes_json(story_text, scenes_timing, style, force_fresh=force_fresh)
     html_code = build_kerala_puppet_html(scenes_data, total_dur, style=style)
     with open(os.path.join(PROJECT_DIR, "index.html"), "w", encoding="utf-8") as f:
         f.write(html_code)
