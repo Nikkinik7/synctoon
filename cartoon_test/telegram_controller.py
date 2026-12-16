@@ -16,10 +16,14 @@ TG_FILE_BASE = "".join(["ht", "tps://", "api.telegram.org/file/bot", BOT_TOKEN])
 STATE_FILE = "cartoon_test/bot_state.json"
 
 STYLE_NAMES = {
+    "ricks-clips": "🎬 Rick's Clips (Remotion 2D/3D Studio)",
+    "kerala-puppet": "🌴 Kerala Puppet 2D (കേരളീയ സ്റ്റൈൽ)",
+    "kurzgesagt": "🎨 Kurzgesagt (കളർഫുൾ 2D വെക്റ്റർ)",
     "stick-figure": "🏃 Stick-Figure (സ്റ്റിക്മാൻ ക്യാരക്ടർ)",
-    "kurzgesagt": "🎨 Kurzgesagt (കളർഫുൾ 2D കാർട്ടൂൺ)",
-    "breakdown": "📊 Breakdown (എക്സ്പ്ലൈനർ സ്റ്റൈൽ)",
-    "dan-koe": "🖤 Dan Koe (മിനിമൽ ലൈൻ ആർട്ട്)"
+    "breakdown": "📋 Whiteboard / Breakdown",
+    "chalkboard": "🖍️ Chalkboard (ചോക്ക് ആർട്ട്)",
+    "vintage": "📜 Vintage Nostalgia (നൊസ്റ്റാൾജിയ)",
+    "dan-koe": "🖤 Dan Koe (മിനിമൽ ആർട്ട്)"
 }
 
 
@@ -29,11 +33,11 @@ def load_state():
             with open(STATE_FILE, "r", encoding="utf-8") as f:
                 data = json.load(f)
                 if "style" not in data:
-                    data["style"] = "kurzgesagt"
+                    data["style"] = "ricks-clips"
                 return data
         except Exception:
             pass
-    return {"last_update_id": 0, "ideas": [], "current_story": "", "current_title": "", "style": "kurzgesagt"}
+    return {"last_update_id": 0, "ideas": [], "current_story": "", "current_title": "", "style": "ricks-clips"}
 
 
 def save_state(state):
@@ -58,16 +62,20 @@ def answer_callback(callback_id, text=""):
 def send_style_menu(current_style):
     keyboard = {
         "inline_keyboard": [
+            [{"text": "🎬 Rick's Clips (Remotion Studio)", "callback_data": "set_style:ricks-clips"}],
+            [{"text": "🌴 Kerala Puppet 2D (കേരള സ്റ്റൈൽ)", "callback_data": "set_style:kerala-puppet"}],
+            [{"text": "🎨 Kurzgesagt (2D വെക്റ്റർ)", "callback_data": "set_style:kurzgesagt"}],
             [{"text": "🏃 Stick-Figure (സ്റ്റിക്മാൻ)", "callback_data": "set_style:stick-figure"}],
-            [{"text": "🎨 Kurzgesagt (2D കാർട്ടൂൺ)", "callback_data": "set_style:kurzgesagt"}],
-            [{"text": "📊 Breakdown (എക്സ്പ്ലൈനർ)", "callback_data": "set_style:breakdown"}],
+            [{"text": "📋 Whiteboard / Breakdown", "callback_data": "set_style:breakdown"}],
+            [{"text": "🖍️ Chalkboard (ചോക്ക് ആർട്ട്)", "callback_data": "set_style:chalkboard"}],
+            [{"text": "📜 Vintage Nostalgia (നൊസ്റ്റാൾജിയ)", "callback_data": "set_style:vintage"}],
             [{"text": "🖤 Dan Koe (മിനിമൽ ആർട്ട്)", "callback_data": "set_style:dan-koe"}]
         ]
     }
     cur_label = STYLE_NAMES.get(current_style, current_style)
     msg = (
         f"🎭 നിലവിലെ ആനിമേഷൻ സ്റ്റൈൽ: {cur_label}\n\n"
-        "താഴെ കാണുന്നവയിൽ ഏത് ക്യാരക്ടർ / ആനിമേഷൻ സ്റ്റൈലാണ് വേണ്ടതെന്ന് തിരഞ്ഞെടുക്കുക:"
+        "താഴെ കാണുന്നവയിൽ ഏത് സ്റ്റൈലാണ് വേണ്ടതെന്ന് തിരഞ്ഞെടുക്കുക:"
     )
     send_tg_message(msg, reply_markup=keyboard)
 
@@ -88,7 +96,7 @@ def send_hourly_ideas(target_chat=None):
     state["ideas"] = ideas
     save_state(state)
 
-    cur_label = STYLE_NAMES.get(state.get("style", "kurzgesagt"), "Kurzgesagt")
+    cur_label = STYLE_NAMES.get(state.get("style", "ricks-clips"), "Rick's Clips")
     msg = f"💡 പുതിയ 3 സ്റ്റോറി ഐഡിയകൾ (സ്റ്റൈൽ: {cur_label}):\n\n"
     for i, item in enumerate(ideas, 1):
         msg += f"{i}️⃣ {item['title']}\n{item['summary']}\n\n"
@@ -139,6 +147,11 @@ async def process_single_update(upd, state):
         if sender_id != CHAT_ID:
             return
 
+        if data == "open_style_menu":
+            answer_callback(cb_id, "സ്റ്റൈൽ മെനു തുറക്കുന്നു...")
+            send_style_menu(state.get("style", "ricks-clips"))
+            return
+
         if data.startswith("set_style:"):
             chosen_style = data.split(":", 1)[1].strip()
             state["style"] = chosen_style
@@ -172,7 +185,7 @@ async def process_single_update(upd, state):
     if sender_id != CHAT_ID:
         return
 
-    active_style = state.get("style", "kurzgesagt")
+    active_style = state.get("style", "ricks-clips")
 
     audio_obj = msg.get("audio") or msg.get("voice")
     if audio_obj:
@@ -223,14 +236,20 @@ async def process_single_update(upd, state):
         send_hourly_ideas()
 
     elif len(text) > 20 and not text.startswith("/"):
-        # Check optional inline style prefix like "stick: ..." or "breakdown: ..."
         story_body = text
         for prefix, st_key in [
+            ("rick:", "ricks-clips"),
+            ("ricks:", "ricks-clips"),
+            ("remotion:", "ricks-clips"),
+            ("kerala:", "kerala-puppet"),
+            ("puppet:", "kerala-puppet"),
             ("stick:", "stick-figure"),
             ("stickman:", "stick-figure"),
             ("kurzgesagt:", "kurzgesagt"),
             ("breakdown:", "breakdown"),
-            ("explainer:", "breakdown"),
+            ("whiteboard:", "breakdown"),
+            ("chalk:", "chalkboard"),
+            ("vintage:", "vintage"),
             ("dankoe:", "dan-koe")
         ]:
             if text.lower().startswith(prefix):
@@ -238,7 +257,7 @@ async def process_single_update(upd, state):
                 story_body = text.split(":", 1)[1].strip()
                 break
 
-        send_tg_message(f"🎬 സ്ക്രിപ്റ്റ് ലഭിച്ചു! '{STYLE_NAMES.get(active_style, active_style)}' സ്റ്റൈലിൽ വീഡിയോ നിർമ്മിക്കുന്നു (1-2 മിനിറ്റ്)...")
+        send_tg_message(f"🎬 സ്ക്രിപ്റ്റ് ലഭിച്ചു! '{STYLE_NAMES.get(active_style, active_style)}' സ്റ്റൈലിൽ വീഡിയോ നിർമ്മിക്കുന്നു...")
         state["current_story"] = story_body
         state["current_title"] = "Malayalam Story | @Kuttettan #Shorts"
         save_state(state)
