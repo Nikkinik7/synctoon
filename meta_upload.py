@@ -56,7 +56,6 @@ def resolve_video_source(payload: dict) -> str:
         if val and val.lower() != "null":
             return val
 
-    # Fallback if a Google Drive link or URL was placed inside INPUT_TEXT / payload text
     text_candidates = [
         os.getenv("INPUT_TEXT", ""),
         str(payload.get("text_input") or ""),
@@ -335,7 +334,9 @@ def main() -> None:
     api_version = os.getenv("META_API_VERSION", "v27.0").strip()
 
     if not video_source:
-        print("No video URL or Google Drive link found in payload/inputs; skipping Meta upload.")
+        msg = "ℹ️ <b>Meta Upload Skipped:</b> വീഡിയോ ലിങ്ക്/Google Drive URL ലഭിച്ചില്ല."
+        print(msg)
+        send_telegram_alert(msg)
         return
 
     if not fb_page_id or not fb_token:
@@ -353,17 +354,26 @@ def main() -> None:
     fb_post_id = upload_to_facebook_reel(fb_page_id, fb_token, local_video, caption, api_version=api_version)
     print(f"Published to Facebook Page ({fb_page_id}): {fb_post_id}")
 
+    status_lines = [f"✅ <b>Facebook Reel Published</b> (ID: <code>{fb_post_id}</code>)"]
+
     if ig_user_id:
         direct_url = make_direct_gdrive_url(video_source)
         ig_post_id = upload_to_instagram_reel(ig_user_id, fb_token, direct_url, caption, api_version=api_version)
         print(f"Published to Instagram ({ig_user_id}): {ig_post_id}")
+        status_lines.append(f"✅ <b>Instagram Reel Published</b> (ID: <code>{ig_post_id}</code>)")
     else:
         print("IG_USER_ID not provided; skipped Instagram upload.")
+        status_lines.append("ℹ️ <b>Instagram Skipped:</b> <code>IG_USER_ID</code> സെറ്റ് ചെയ്തിട്ടില്ല.")
+
+    send_telegram_alert("\n".join(status_lines))
 
 
 if __name__ == "__main__":
     try:
         main()
     except Exception as exc:
-        print(f"meta_upload.py failed: {exc}")
+        err_text = str(exc)
+        print(f"meta_upload.py failed: {err_text}")
+        if "Token expired" not in err_text:
+            send_telegram_alert(f"❌ <b>Meta Upload Failed:</b>\n<code>{err_text}</code>")
         sys.exit(1)
