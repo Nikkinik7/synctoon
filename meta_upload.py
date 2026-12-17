@@ -1,9 +1,15 @@
 import json
 import os
+import pathlib
 import re
 import sys
 import time
 import requests
+
+try:
+    from google import genai
+except Exception:
+    genai = None
 
 
 def send_telegram_alert(text: str) -> None:
@@ -70,7 +76,18 @@ def resolve_video_source(payload: dict) -> str:
     return ""
 
 
-def resolve_caption(payload: dict) -> str:
+def resolve_raw_seo_text(payload: dict) -> str:
+    # 1. Check .md file first if provided
+    md_path = os.getenv("SEO_MD_PATH", "").strip() or str(payload.get("seo_md_path") or "").strip()
+    if md_path and pathlib.Path(md_path).is_file():
+        try:
+            content = pathlib.Path(md_path).read_text(encoding="utf-8", errors="ignore").strip()
+            if content:
+                return content
+        except Exception as exc:
+            print(f"Failed to read SEO_MD_PATH ({md_path}): {exc}")
+
+    # 2. Otherwise fall back to caption / payload text
     candidates = [
         os.getenv("REEL_CAPTION", ""),
         str(payload.get("caption") or ""),
@@ -85,6 +102,131 @@ def resolve_caption(payload: dict) -> str:
     return "Chembarathi #malayalam #reels"
 
 
+def get_gemini_keys() -> list[str]:
+    keys = []
+    multi = os.getenv("GEMINI_API_KEYS", "").strip()
+    if multi:
+        for k in multi.split(","):
+            if k.strip():
+                keys.append(k.strip())
+    for env_name in [
+        "GEMINI_API_KEY",
+        "GEMINI_API_KEY_1",
+        "GEMINI_API_KEY_2",
+        "GEMINI_API_KEY_3",
+        "GEMINI_API_KEY_4",
+        "GEMINI_API_KEY_5",
+    ]:
+        val = os.getenv(env_name, "").strip()
+        if val and val not in keys:
+            keys.append(val)
+    return keys
+
+
+def fallback_clean_caption(raw_text: str, max_tags: int = 8) -> str:
+    text = raw_text or ""
+    # Remove markdown headings and common English label prefixes
+    lines = []
+    skip_section = False
+    for line in text.splitlines():
+        low = line.strip().lower()
+        if re.match(r"^(#+\s*)?(pinned\s*comment|youtube|yt\s*tags|keywords|seo\s*tags)", low):
+            skip_section = True
+            continue
+        if re.match(r"^(#+\s*)?(facebook|instagram|description|caption|reels)", low):
+            skip_section = False
+            continue
+        if skip_section:
+            continue
+        cleaned_line = re.sub(r"^\*+\s*(description|caption|hashtags?|title)\s*:?\s*\*+\s*", "", line, flags=re.I)
+        cleaned_line = cleaned_line.replace("**", "").strip()
+        if cleaned_line:
+            lines.append(cleaned_line)
+
+    merged = "\n".join(lines).strip() or text.strip()
+    hashtags = re.findall(r"#[^\s#]+", merged)
+    # Deduplicate hashtags preserving order
+    unique_tags = []
+    seen = set()
+    for t in hashtags:
+        tl = t.lower()
+        if tl not in seen:
+            seen.add(tl)
+            unique_tags.append(t)
+    unique_tags = unique_tags[:max_tags]
+
+    body = re.sub(r"#[^\s#]+", "", merged)
+    body = re.sub(r"\n{3,}", "\n\n", body).strip()
+    if unique_tags:
+        return f"{body}\n\n{' '.join(unique_tags)}".strip()
+    return body or "Chembarathi #malayalam #reels"
+
+
+def generate_platform_captions(raw_text: str) -> tuple[str, str, str]:
+    """
+    Uses Gemini AI to read the raw caption or .md file and produce:
+      (facebook_caption, instagram_caption, first_comment)
+    Clean, platform-specific, no English section headings, no hashtag spam.
+    """
+    keys = get_gemini_keys()
+    if not genai or not keys:
+        print("Gemini unavailable; using fallback caption cleaner.")
+        fb = fallback_clean_caption(raw_text, max_tags=7)
+        ig = trim_ig_caption(fallback_clean_caption(raw_text, max_tags=10), max_len=2000)
+        return fb, ig, ""
+
+    prompt = f"""You are a Malayalam social media SEO expert for an animated cartoon Reels page ("Chembarathi").
+Read the user's raw SEO notes / Markdown content below and create SEPARATE, clean, high-reach captions for Facebook Reels and Instagram Reels.
+
+STRICT RULES:
+1. Return ONLY valid JSON with exactly these 3 keys:
+   - "facebook_caption"
+   - "instagram_caption"
+   - "first_comment"
+2. NO English headings, NO labels, NO markdown formatting (do NOT write "Description:", "Caption:", "Facebook:", "Instagram:", "Hashtags:", "Pinned Comment:", "**", "###", etc.). Start directly with the engaging Malayalam hook/content.
+3. Do NOT mix YouTube, Facebook, and Instagram descriptions or hashtags together.
+4. "facebook_caption": Natural, engaging Malayalam description optimized for Facebook Reels reach + 5 to 8 highly relevant hashtags at the very end.
+5. "instagram_caption": Natural, engaging Malayalam description optimized for Instagram Reels reach + 8 to 12 highly relevant hashtags at the very end (strictly under 1800 characters total including hashtags).
+6. "first_comment": If the input mentions a pinned comment or engagement question, write ONLY that clean Malayalam comment text here (without saying "Pinned Comment:"). Otherwise return "". Never put pinned comment text inside facebook_caption or instagram_caption.
+
+RAW INPUT:
+{raw_text[:8000]}
+"""
+
+    models = ["gemini-2.5-flash", "gemini-2.5-flash-lite"]
+    for api_key in keys:
+        try:
+            client = genai.Client(api_key=api_key)
+        except Exception:
+            continue
+        for model_name in models:
+            try:
+                resp = client.models.generate_content(
+                    model=model_name,
+                    contents=prompt,
+                )
+                txt = (resp.text or "").strip()
+                txt = re.sub(r"^```(?:json)?\s*", "", txt)
+                txt = re.sub(r"\s*```$", "", txt)
+                data = json.loads(txt)
+
+                fb_cap = str(data.get("facebook_caption") or "").strip()
+                ig_cap = str(data.get("instagram_caption") or "").strip()
+                first_comment = str(data.get("first_comment") or "").strip()
+
+                if fb_cap and ig_cap:
+                    print(f"Generated clean platform captions using {model_name}.")
+                    return fb_cap, trim_ig_caption(ig_cap, max_len=2000), first_comment
+            except Exception as exc:
+                print(f"Gemini ({model_name}) caption generation failed: {exc}")
+                continue
+
+    print("All Gemini attempts failed; using fallback caption cleaner.")
+    fb = fallback_clean_caption(raw_text, max_tags=7)
+    ig = trim_ig_caption(fallback_clean_caption(raw_text, max_tags=10), max_len=2000)
+    return fb, ig, ""
+
+
 def trim_ig_caption(caption: str, max_len: int = 2000) -> str:
     text = (caption or "").strip()
     default_tags = "#malayalam #reels"
@@ -94,11 +236,8 @@ def trim_ig_caption(caption: str, max_len: int = 2000) -> str:
     if len(text) <= max_len:
         return text
 
-    # Extract all hashtags while preserving their exact order
     hashtags = re.findall(r"#[^\s#]+", text)
-    # Remove hashtags from body so we can trim preceding paragraphs cleanly
     body_without_tags = re.sub(r"#[^\s#]+", "", text)
-    # Collapse extra blank lines left behind after removing hashtags
     body_without_tags = re.sub(r"\n{3,}", "\n\n", body_without_tags).strip()
 
     if not hashtags:
@@ -106,14 +245,11 @@ def trim_ig_caption(caption: str, max_len: int = 2000) -> str:
         return f"{cut or body_without_tags[: max_len - 3].strip()}..."
 
     tag_block = " ".join(hashtags).strip()
-
-    # Even if hashtags themselves are long, keep all hashtags intact
     if len(tag_block) >= max_len:
         return tag_block
 
     separator = "\n\n"
     available_for_body = max_len - len(tag_block) - len(separator)
-
     if available_for_body <= 0:
         return tag_block
 
@@ -121,7 +257,6 @@ def trim_ig_caption(caption: str, max_len: int = 2000) -> str:
         combined = f"{body_without_tags}{separator}{tag_block}".strip()
         return combined if len(combined) <= max_len else tag_block
 
-    # Trim preceding paragraphs from the end first to keep complete paragraphs/sentences
     paragraphs = [p.strip() for p in body_without_tags.split("\n\n") if p.strip()]
     kept_paragraphs = []
     for para in paragraphs:
@@ -134,19 +269,13 @@ def trim_ig_caption(caption: str, max_len: int = 2000) -> str:
     if kept_paragraphs:
         final_body = "\n\n".join(kept_paragraphs).strip()
     else:
-        # Single paragraph longer than available space -> trim cleanly at word boundary
         cut_limit = max(0, available_for_body - 3)
         trimmed = body_without_tags[:cut_limit].rsplit(" ", 1)[0].strip()
         if not trimmed:
             trimmed = body_without_tags[:cut_limit].strip()
         final_body = f"{trimmed}...".strip() if trimmed else ""
 
-    if final_body:
-        result = f"{final_body}{separator}{tag_block}"
-    else:
-        result = tag_block
-
-    # Final safety guard to guarantee total length (including hashtags) <= max_len
+    result = f"{final_body}{separator}{tag_block}" if final_body else tag_block
     if len(result) > max_len:
         excess = len(result) - max_len
         if final_body and len(final_body) > excess:
@@ -316,6 +445,25 @@ def rupload_base_url(api_version: str) -> str:
     return "https://rupload.facebook.com/video-upload"
 
 
+def post_first_comment_safely(platform: str, object_id: str, page_token: str, comment_text: str, api_version: str = "") -> None:
+    if not comment_text.strip():
+        return
+    base = graph_base_url(api_version)
+    url = f"{base}/{object_id}/comments"
+    try:
+        resp = requests.post(
+            url,
+            data={"message": comment_text.strip(), "access_token": page_token},
+            timeout=30,
+        )
+        if resp.ok:
+            print(f"Posted first comment on {platform} ({object_id}).")
+        else:
+            print(f"Skipped first comment on {platform} ({resp.status_code}): {resp.text[:200]}")
+    except Exception as exc:
+        print(f"First comment error on {platform}: {exc}")
+
+
 def upload_to_facebook_reel(
     page_id: str, page_token: str, video_path: str, caption: str, api_version: str = ""
 ) -> str:
@@ -417,7 +565,7 @@ def upload_to_instagram_reel(
 def main() -> None:
     payload = parse_event_payload()
     video_source = resolve_video_source(payload)
-    caption = resolve_caption(payload)
+    raw_seo_text = resolve_raw_seo_text(payload)
     fb_page_id = os.getenv("FB_PAGE_ID", "").strip()
     fb_token = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
     ig_user_id = os.getenv("IG_USER_ID", "").strip()
@@ -438,18 +586,24 @@ def main() -> None:
         print(alert_msg)
         sys.exit(1)
 
+    fb_caption, ig_caption, first_comment = generate_platform_captions(raw_seo_text)
+
     local_video = download_video_from_source(video_source, "reel_to_post.mp4")
     print(f"Downloaded video: {local_video} ({os.path.getsize(local_video)} bytes)")
 
-    fb_post_id = upload_to_facebook_reel(fb_page_id, fb_token, local_video, caption, api_version=api_version)
+    fb_post_id = upload_to_facebook_reel(fb_page_id, fb_token, local_video, fb_caption, api_version=api_version)
     print(f"Published to Facebook Page ({fb_page_id}): {fb_post_id}")
+    if first_comment:
+        post_first_comment_safely("Facebook", fb_post_id, fb_token, first_comment, api_version=api_version)
 
     status_lines = [f"✅ <b>Facebook Reel Published</b> (ID: <code>{fb_post_id}</code>)"]
 
     if ig_user_id:
         direct_url = make_direct_gdrive_url(video_source)
-        ig_post_id = upload_to_instagram_reel(ig_user_id, fb_token, direct_url, caption, api_version=api_version)
+        ig_post_id = upload_to_instagram_reel(ig_user_id, fb_token, direct_url, ig_caption, api_version=api_version)
         print(f"Published to Instagram ({ig_user_id}): {ig_post_id}")
+        if first_comment:
+            post_first_comment_safely("Instagram", ig_post_id, fb_token, first_comment, api_version=api_version)
         status_lines.append(f"✅ <b>Instagram Reel Published</b> (ID: <code>{ig_post_id}</code>)")
     else:
         print("IG_USER_ID not provided; skipped Instagram upload.")
