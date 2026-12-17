@@ -47,7 +47,6 @@ jobs:
           FB_PAGE_ID: ${{ secrets.FB_PAGE_ID }}
           FB_PAGE_ACCESS_TOKEN: ${{ secrets.FB_PAGE_ACCESS_TOKEN }}
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
-          META_API_VERSION: "v27.0"
         run: python3 -u tg_poller.py
 
       - name: Save Telegram Offset
