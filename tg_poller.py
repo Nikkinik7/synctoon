@@ -50,6 +50,33 @@ def download_tg_photo(file_id, out_path):
     return out_path.exists() and out_path.stat().st_size > 0
 
 
+def download_tg_video(file_id, out_path):
+    info = tg_api("getFile", {"file_id": file_id})
+    tg_path = info.get("result", {}).get("file_path")
+    if not tg_path:
+        return False
+    dl_url = f"https://api.telegram.org/file/bot{BOT_TOKEN}/{tg_path}"
+    out_path.parent.mkdir(parents=True, exist_ok=True)
+    urllib.request.urlretrieve(dl_url, str(out_path))
+    return out_path.exists() and out_path.stat().st_size > 0
+
+
+def run_meta_upload(child_env, video_source, caption):
+    if not pathlib.Path("meta_upload.py").exists():
+        print("meta_upload.py not found in repository root; skipping Meta upload.")
+        return
+
+    meta_env = child_env.copy()
+    meta_env["VIDEO_SOURCE"] = video_source
+    meta_env["REEL_CAPTION"] = caption
+    meta_env.setdefault("META_API_VERSION", "v27.0")
+
+    try:
+        subprocess.run(["python3", "-u", "meta_upload.py"], env=meta_env, check=True)
+    except subprocess.CalledProcessError as e:
+        print(f"meta_upload.py exited with status {e.returncode}")
+
+
 def lookup_suggestion_number(text):
     cleaned = text.strip().rstrip(".!")
     if not cleaned.isdigit():
@@ -117,7 +144,7 @@ def main():
                 chat_id,
                 "✅ GitHub Direct Poller സജീവമാണ്!\n"
                 "• 1–12 നമ്പർ അയച്ചാൽ സ്ക്രിപ്റ്റ് + ഓഡിയോ + വീഡിയോ പ്രോംപ്റ്റ് കിട്ടും.\n"
-                "• തമ്പ്നെയിൽ ഫോട്ടോ അയച്ച ശേഷം വീഡിയോ (അല്ലെങ്കിൽ Google Drive ലിങ്ക്) കൂടെ SEO ക്യാപ്ഷൻ സഹിതം അയച്ചാൽ YouTube-ൽ പബ്ലിഷ് ചെയ്യും."
+                "• തമ്പ്നെയിൽ ഫോട്ടോ അയച്ച ശേഷം വീഡിയോ (അല്ലെങ്കിൽ Google Drive ലിങ്ക്) കൂടെ SEO ക്യാപ്ഷൻ സഹിതം അയച്ചാൽ YouTube + Facebook/Instagram-ൽ പബ്ലിഷ് ചെയ്യും."
             )
             continue
 
@@ -133,7 +160,7 @@ def main():
                 send_msg(chat_id, "🖼️ തമ്പ്നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി വീഡിയോ (അല്ലെങ്കിൽ Google Drive ലിങ്ക്) ക്യാപ്ഷൻ സഹിതം അയക്കൂ.")
             continue
 
-        # 2. Google Drive / Direct Video URL അയച്ചാൽ -> scripts/yt_upload.py
+        # 2. Google Drive / Direct Video URL അയച്ചാൽ -> scripts/yt_upload.py + meta_upload.py
         if text and ("drive.google.com" in text or text.startswith(("http://", "https://"))):
             parts = text.split(None, 1)
             raw_url = parts[0].strip()
@@ -141,7 +168,7 @@ def main():
             thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
 
             topic_msg = "നിങ്ങളുടെ SEO ക്യാപ്ഷൻ വീഡിയോയുമായി താരതമ്യം ചെയ്ത്" if inline_caption else "വീഡിയോ കണ്ട്/കേട്ട് ഓട്ടോമാറ്റിക് SEO ഉണ്ടാക്കി"
-            send_msg(chat_id, f"🔗 വീഡിയോ ലിങ്ക് ലഭിച്ചു! {topic_msg} YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു...")
+            send_msg(chat_id, f"🔗 വീഡിയോ ലിങ്ക് ലഭിച്ചു! {topic_msg} YouTube-ലേക്കും Meta-യിലേക്കും അപ്‌ലോഡ് ചെയ്യുന്നു...")
 
             video_name = f"yt_{stamp}"
             payload = {
@@ -158,20 +185,23 @@ def main():
             child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
 
             subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
+            run_meta_upload(child_env, raw_url, inline_caption)
+
             if PENDING_THUMB_FILE.exists():
                 PENDING_THUMB_FILE.unlink(missing_ok=True)
             continue
 
-        # 3. നേരിട്ട് വീഡിയോ അയച്ചാൽ (< 20MB) -> scripts/yt_upload.py
+        # 3. നേരിട്ട് വീഡിയോ അയച്ചാൽ (< 20MB) -> scripts/yt_upload.py + meta_upload.py
         video = msg.get("video") or msg.get("document") or msg.get("animation")
         if video and video.get("file_id"):
             file_id = video["file_id"]
             file_name = video.get("file_name", f"yt_{stamp}.mp4")
             video_name = f"yt_{stamp}"
             thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
+            local_video_path = pathlib.Path(f"output/{video_name}.mp4")
 
             topic_msg = "നിങ്ങളുടെ SEO ക്യാപ്ഷൻ വീഡിയോയുമായി താരതമ്യം ചെയ്ത്" if caption else "വീഡിയോ കണ്ട്/കേട്ട് ഓട്ടോമാറ്റിക് SEO ഉണ്ടാക്കി"
-            send_msg(chat_id, f"📤 വീഡിയോ ലഭിച്ചു! {topic_msg} YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു...")
+            send_msg(chat_id, f"📤 വീഡിയോ ലഭിച്ചു! {topic_msg} YouTube-ലേക്കും Meta-യിലേക്കും അപ്‌ലോഡ് ചെയ്യുന്നു...")
 
             payload = {
                 "file_id": file_id,
@@ -190,6 +220,11 @@ def main():
             child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
 
             subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
+
+            if download_tg_video(file_id, local_video_path):
+                run_meta_upload(child_env, str(local_video_path), caption)
+                local_video_path.unlink(missing_ok=True)
+
             if PENDING_THUMB_FILE.exists():
                 PENDING_THUMB_FILE.unlink(missing_ok=True)
             continue
