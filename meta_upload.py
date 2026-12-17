@@ -229,10 +229,25 @@ def handle_meta_response(platform_label: str, resp: requests.Response) -> dict:
     raise RuntimeError(f"[{platform_label}] Meta API error ({resp.status_code}): {err_msg}")
 
 
+def graph_base_url(api_version: str) -> str:
+    ver = api_version.strip().lstrip("/")
+    if ver:
+        return f"https://graph.facebook.com/{ver}"
+    return "https://graph.facebook.com"
+
+
+def rupload_base_url(api_version: str) -> str:
+    ver = api_version.strip().lstrip("/")
+    if ver:
+        return f"https://rupload.facebook.com/video-upload/{ver}"
+    return "https://rupload.facebook.com/video-upload"
+
+
 def upload_to_facebook_reel(
-    page_id: str, page_token: str, video_path: str, caption: str, api_version: str = "v27.0"
+    page_id: str, page_token: str, video_path: str, caption: str, api_version: str = ""
 ) -> str:
-    init_url = f"https://graph.facebook.com/{api_version}/{page_id}/video_reels"
+    base = graph_base_url(api_version)
+    init_url = f"{base}/{page_id}/video_reels"
     init_resp = requests.post(
         init_url,
         data={
@@ -243,7 +258,7 @@ def upload_to_facebook_reel(
     )
     init_data = handle_meta_response("Facebook Reel Start", init_resp)
     video_id = init_data.get("video_id")
-    upload_url = init_data.get("upload_url") or f"https://rupload.facebook.com/video-upload/{api_version}/{video_id}"
+    upload_url = init_data.get("upload_url") or f"{rupload_base_url(api_version)}/{video_id}"
 
     if not video_id:
         raise RuntimeError(f"Facebook video_id missing: {init_data}")
@@ -278,9 +293,10 @@ def upload_to_facebook_reel(
 
 
 def upload_to_instagram_reel(
-    ig_user_id: str, page_token: str, public_video_url: str, caption: str, api_version: str = "v27.0"
+    ig_user_id: str, page_token: str, public_video_url: str, caption: str, api_version: str = ""
 ) -> str:
-    create_url = f"https://graph.facebook.com/{api_version}/{ig_user_id}/media"
+    base = graph_base_url(api_version)
+    create_url = f"{base}/{ig_user_id}/media"
     create_resp = requests.post(
         create_url,
         data={
@@ -296,7 +312,7 @@ def upload_to_instagram_reel(
     if not creation_id:
         raise RuntimeError(f"Instagram creation_id missing: {create_data}")
 
-    status_url = f"https://graph.facebook.com/{api_version}/{creation_id}"
+    status_url = f"{base}/{creation_id}"
     for _ in range(30):
         time.sleep(5)
         st_resp = requests.get(
@@ -311,7 +327,7 @@ def upload_to_instagram_reel(
         if code == "ERROR":
             raise RuntimeError(f"Instagram media processing failed: {st_data}")
 
-    pub_url = f"https://graph.facebook.com/{api_version}/{ig_user_id}/media_publish"
+    pub_url = f"{base}/{ig_user_id}/media_publish"
     pub_resp = requests.post(
         pub_url,
         data={
@@ -331,7 +347,7 @@ def main() -> None:
     fb_page_id = os.getenv("FB_PAGE_ID", "").strip()
     fb_token = os.getenv("FB_PAGE_ACCESS_TOKEN", "").strip()
     ig_user_id = os.getenv("IG_USER_ID", "").strip()
-    api_version = os.getenv("META_API_VERSION", "v27.0").strip()
+    api_version = os.getenv("META_API_VERSION", "").strip()
 
     if not video_source:
         msg = "ℹ️ <b>Meta Upload Skipped:</b> വീഡിയോ ലിങ്ക്/Google Drive URL ലഭിച്ചില്ല."
