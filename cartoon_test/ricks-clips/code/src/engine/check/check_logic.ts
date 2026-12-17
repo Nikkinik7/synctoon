@@ -25,7 +25,7 @@ for (let f = 0; f < TOTAL; f++) {
     for (let k = j + 1; k < P.length; k++) if (!a.inCar && !P[k].inCar && Math.hypot(a.p[0] - P[k].p[0], a.p[2] - P[k].p[2]) < R(a.who) + R(P[k].who)) note('PP', f, `${a.who}/${P[k].who}${a.bg || P[k].bg ? ' (bg)' : ''}`);
     if (!a.inCar) K.forEach((b, k) => { if (circB(a.p[0], a.p[2], R(a.who), b)) note('PCAR', f, `${a.who}${a.bg ? '(bg)' : ''}/car${k}`); });
     for (const b of SOL) if (a.p[0] > b[0] - R(a.who) * 0.8 && a.p[0] < b[1] + R(a.who) * 0.8 && a.p[2] > b[4] - R(a.who) * 0.8 && a.p[2] < b[5] + R(a.who) * 0.8 && !(b[6].startsWith('bldg') && false)) { note('PS', f, `${a.who}${a.bg ? '(bg)' : ''} in ${b[6]}`); break; }
-    st.meters.forEach((m, k) => { if (Math.hypot(a.p[0] - m.p[0], a.p[2] - m.p[2]) < R(a.who) + 0.1) note('PM', f, `${a.who}/meter${k}`); });
+    st.meters?.forEach((m, k) => { if (Math.hypot(a.p[0] - m.p[0], a.p[2] - m.p[2]) < R(a.who) + 0.1) note('PM', f, `${a.who}/meter${k}`); });
     const t = st.things.table; if (t && !a.sit && Math.abs(a.p[0] - t.p[0]) < 0.45 + R(a.who) && Math.abs(a.p[2] - t.p[2]) < 0.45 + R(a.who)) note('PT', f, `${a.who} through the table`);
     const h = st.things.horse; if (h && Math.abs(a.p[0] - h.p[0]) < 1.2 && Math.abs(a.p[2] - h.p[2]) < 0.35 + R(a.who)) note('PT', f, `${a.who} through the horse`);
   });
