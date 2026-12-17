@@ -7,6 +7,7 @@ import requests
 sys.path.append(os.path.dirname(os.path.abspath(__file__)))
 from ai_director_engine import call_gemini_text, build_video_from_story, WORK_DIR, OUTPUT_VIDEO
 from youtube_uploader import upload_video_to_youtube
+from meta_upload import publish_meta_from_local
 
 BOT_TOKEN = os.environ.get("CARTOON_BOT_TOKEN", "").strip()
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "").strip()
@@ -18,12 +19,6 @@ STATE_FILE = "cartoon_test/bot_state.json"
 STYLE_NAMES = {
     "ricks-clips": "🎬 Rick's Clips (Remotion 2D/3D Studio)",
     "kerala-puppet": "🌴 Kerala Puppet 2D (കേരളീയ സ്റ്റൈൽ)",
-    "kurzgesagt": "🎨 Kurzgesagt (കളർഫുൾ 2D വെക്റ്റർ)",
-    "stick-figure": "🏃 Stick-Figure (സ്റ്റിക്മാൻ ക്യാരക്ടർ)",
-    "breakdown": "📋 Whiteboard / Breakdown",
-    "chalkboard": "🖍️ Chalkboard (ചോക്ക് ആർട്ട്)",
-    "vintage": "📜 Vintage Nostalgia (നൊസ്റ്റാൾജിയ)",
-    "dan-koe": "🖤 Dan Koe (മിനിമൽ ആർട്ട്)"
 }
 
 DEFAULT_TEST_STORY = (
@@ -65,31 +60,77 @@ def answer_callback(callback_id, text=""):
     requests.post(f"{TG_BASE}/answerCallbackQuery", data={"callback_query_id": callback_id, "text": text}, timeout=15)
 
 
+def send_publish_menu():
+    keyboard = {
+        "inline_keyboard": [
+            [{"text": "🚀 Approve & Post ALL (YT + FB + IG)", "callback_data": "approve_all"}],
+            [{"text": "📺 YouTube Only", "callback_data": "approve_yt"}],
+            [{"text": "📱 Facebook + Instagram Only", "callback_data": "approve_meta"}],
+            [{"text": "✏️ Modify Story", "callback_data": "modify_req"}],
+            [{"text": "🎭 Change Style", "callback_data": "open_style_menu"}],
+        ]
+    }
+    send_tg_message("👇 വീഡിയോ എവിടെയൊക്കെ പോസ്റ്റ് ചെയ്യണമെന്ന് തിരഞ്ഞെടുക്കുക:", reply_markup=keyboard)
+
+
 def send_style_menu(current_style):
     keyboard = {
         "inline_keyboard": [
-            [{"text": "🎬 Rick's Clips (Remotion Studio)", "callback_data": "set_style:ricks-clips"}],
+            [{"text": "🎬 Rick's Clips (Remotion Studio - Default)", "callback_data": "set_style:ricks-clips"}],
             [{"text": "🌴 Kerala Puppet 2D (കേരള സ്റ്റൈൽ)", "callback_data": "set_style:kerala-puppet"}],
-            [{"text": "🎨 Kurzgesagt (2D വെക്റ്റർ)", "callback_data": "set_style:kurzgesagt"}],
-            [{"text": "🏃 Stick-Figure (സ്റ്റിക്മാൻ)", "callback_data": "set_style:stick-figure"}],
-            [{"text": "📋 Whiteboard / Breakdown", "callback_data": "set_style:breakdown"}],
-            [{"text": "🖍️ Chalkboard (ചോക്ക് ആർട്ട്)", "callback_data": "set_style:chalkboard"}],
-            [{"text": "📜 Vintage Nostalgia (നൊസ്റ്റാൾജിയ)", "callback_data": "set_style:vintage"}],
-            [{"text": "🖤 Dan Koe (മിനിമൽ ആർട്ട്)", "callback_data": "set_style:dan-koe"}]
         ]
     }
     cur_label = STYLE_NAMES.get(current_style, current_style)
     msg = (
         f"🎭 നിലവിലെ ആനിമേഷൻ സ്റ്റൈൽ: {cur_label}\n\n"
-        "താഴെ കാണുന്നവയിൽ ഏത് സ്റ്റൈലാണ് വേണ്ടതെന്ന് തിരഞ്ഞെടുക്കുക:\n"
-        "💡 API ക്വാട്ട ഉപയോഗിക്കാതെ ടെസ്റ്റ് ചെയ്യാൻ /test എന്ന് അയക്കുക."
+        "താഴെ കാണുന്നവയിൽ ഏത് സ്റ്റൈലാണ് വേണ്ടതെന്ന് തിരഞ്ഞെടുക്കുക:"
     )
     send_tg_message(msg, reply_markup=keyboard)
 
 
+def generate_seo_metadata(story_text, fallback_title="Malayalam Moral Story | @Kuttettan #Shorts"):
+    """Generate SEO-optimized Title, Description, Tags, and Reels Caption with AI disclosure."""
+    prompt = f"""
+Create SEO-optimized social media metadata for this Malayalam animated short story.
+Return ONLY valid JSON:
+{{
+  "title": "Catchy Malayalam + English SEO title under 90 chars ending with #Shorts",
+  "description": "2-3 sentence SEO description with relevant keywords and Malayalam summary.",
+  "tags": ["malayalam story", "malayalam animation", "moral story", "kerala", "shorts", "reels"],
+  "caption": "Catchy Facebook/Instagram Reels caption in Malayalam + English with 6-8 trending hashtags like #malayalam #reels #malayalamstory #animation #kerala #moralstory"
+}}
+
+Story:
+{story_text}
+"""
+    try:
+        raw = call_gemini_text(prompt, expect_json=True)
+        meta = json.loads(raw, strict=False)
+        title = str(meta.get("title") or fallback_title)[:95]
+        desc_body = str(meta.get("description") or story_text)
+        tags = meta.get("tags") or ["malayalam", "story", "animation", "shorts"]
+        caption_body = str(meta.get("caption") or f"{title}\n\n#malayalam #reels #animation")
+    except Exception as e:
+        print("SEO metadata fallback:", e)
+        title = fallback_title
+        desc_body = story_text
+        tags = ["malayalam", "story", "animation", "shorts"]
+        caption_body = f"{title}\n\n#malayalam #reels #animation #kerala"
+
+    ai_note = "\n\n🤖 AI-Generated Animation & Voiceover"
+    full_yt_desc = f"{desc_body}{ai_note}\n\n#MalayalamStory #Kuttettan #Animation #Shorts"
+    full_meta_caption = f"{caption_body}{ai_note}"
+    return {
+        "title": title,
+        "description": full_yt_desc,
+        "tags": tags,
+        "caption": full_meta_caption,
+    }
+
+
 def generate_three_ideas():
     prompt = """
-Generate 3 short, emotional, nostalgic, or moral Malayalam story ideas (each 2 sentences) suitable for a 45-second 2D animated YouTube Short.
+Generate 3 short, emotional, nostalgic, or moral Malayalam story ideas (each 2 sentences) suitable for a 45-second 3D animated YouTube Short.
 Return ONLY valid JSON:
 {"ideas": [{"title": "Malayalam & English SEO Title", "summary": "2-sentence Malayalam idea"}, ...]}
 """
@@ -107,7 +148,7 @@ def send_hourly_ideas(target_chat=None):
     msg = f"💡 പുതിയ 3 സ്റ്റോറി ഐഡിയകൾ (സ്റ്റൈൽ: {cur_label}):\n\n"
     for i, item in enumerate(ideas, 1):
         msg += f"{i}️⃣ {item['title']}\n{item['summary']}\n\n"
-    msg += "👉 തിരഞ്ഞെടുക്കാൻ 1, 2, അല്ലെങ്കിൽ 3 അയക്കുക.\n🧪 API ഇല്ലാതെ ടെസ്റ്റ് ചെയ്യാൻ /test അയക്കുക.\n🎭 സ്റ്റൈൽ മാറ്റാൻ /style അയക്കുക."
+    msg += "👉 തിരഞ്ഞെടുക്കാൻ 1, 2, അല്ലെങ്കിൽ 3 അയക്കുക.\n🎭 സ്റ്റൈൽ മാറ്റാൻ /style അയക്കുക."
     send_tg_message(msg, target_chat=target_chat)
 
 
@@ -145,6 +186,21 @@ def download_telegram_file(file_id, save_path):
     return save_path
 
 
+def do_youtube_upload(seo_meta):
+    """Call upload_video_to_youtube with AI disclosure (containsSyntheticMedia=True) if supported."""
+    try:
+        return upload_video_to_youtube(
+            OUTPUT_VIDEO,
+            seo_meta["title"],
+            seo_meta["description"],
+            tags=seo_meta["tags"],
+            contains_synthetic_media=True,
+        )
+    except TypeError:
+        # Backward compatible if youtube_uploader.py accepts only (path, title, desc)
+        return upload_video_to_youtube(OUTPUT_VIDEO, seo_meta["title"], seo_meta["description"])
+
+
 async def process_single_update(upd, state):
     if "callback_query" in upd:
         cb = upd["callback_query"]
@@ -165,24 +221,52 @@ async def process_single_update(upd, state):
             save_state(state)
             label = STYLE_NAMES.get(chosen_style, chosen_style)
             answer_callback(cb_id, f"സ്റ്റൈൽ മാറ്റി: {chosen_style}")
-            send_tg_message(f"✅ ആനിമേഷൻ സ്റ്റൈൽ '{label}' ആയി സെറ്റ് ചെയ്തു!\n\nഇനി /test അയച്ച് API ക്വാട്ട ഉപയോഗിക്കാതെ ടെസ്റ്റ് ചെയ്യാം, അല്ലെങ്കിൽ നിങ്ങളുടെ കഥ അയക്കുക.")
+            send_tg_message(f"✅ ആനിമേഷൻ സ്റ്റൈൽ '{label}' ആയി സെറ്റ് ചെയ്തു!")
             return
 
-        if data == "approve_yt":
-            answer_callback(cb_id, "YouTube-ലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു...")
+        if data in ("approve_yt", "approve_meta", "approve_all"):
+            answer_callback(cb_id, "പബ്ലിഷിംഗ് തുടങ്ങുന്നു...")
             if not os.path.exists(OUTPUT_VIDEO):
                 send_tg_message("⚠️ അപ്‌ലോഡ് ചെയ്യാനുള്ള വീഡിയോ ഫയൽ കണ്ടെത്തിയില്ല. ദയവായി വീണ്ടും സ്ക്രിപ്റ്റ് അയക്കുക.")
                 return
-            send_tg_message("⏳ YouTube-ലേക്ക് വീഡിയോ അപ്‌ലോഡ് ചെയ്യുന്നു, അല്പം കാത്തിരിക്കുക...")
-            try:
-                title = state.get("current_title") or "Malayalam Moral Story | @Kuttettan #Shorts"
-                desc = f"{state.get('current_story', '')}\n\n#MalayalamStory #Kuttettan #Animation #Shorts"
-                yt_link = upload_video_to_youtube(OUTPUT_VIDEO, title, desc)
-                send_tg_message(f"✅ വീഡിയോ YouTube-ൽ വിജയകരമായി പബ്ലിഷ് ചെയ്തു!\n🔗 Link: {yt_link}")
-            except Exception as e:
-                send_tg_message(f"❌ YouTube അപ്‌ലോഡ് പിഴവ്: {e}")
 
-        elif data == "modify_req":
+            seo = generate_seo_metadata(
+                state.get("current_story", ""),
+                state.get("current_title") or "Malayalam Moral Story | @Kuttettan #Shorts",
+            )
+            results_msg = []
+
+            if data in ("approve_yt", "approve_all"):
+                send_tg_message("⏳ YouTube-ലേക്ക് (AI Disclosure: Yes) അപ്‌ലോഡ് ചെയ്യുന്നു...")
+                try:
+                    yt_link = do_youtube_upload(seo)
+                    results_msg.append(f"✅ YouTube Published!\n🔗 {yt_link}")
+                except Exception as e:
+                    results_msg.append(f"❌ YouTube Error: {e}")
+
+            if data in ("approve_meta", "approve_all"):
+                send_tg_message("⏳ Facebook Reels + Instagram Reels-ലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു...")
+                try:
+                    meta_res = publish_meta_from_local(
+                        OUTPUT_VIDEO,
+                        seo["caption"],
+                        post_fb=True,
+                        post_ig=True,
+                        cleanup_after=True,
+                    )
+                    if meta_res.get("fb_post_id"):
+                        results_msg.append(f"✅ Facebook Reel Published! (ID: {meta_res['fb_post_id']})")
+                    if meta_res.get("ig_post_id"):
+                        results_msg.append(f"✅ Instagram Reel Published! (ID: {meta_res['ig_post_id']})")
+                    elif meta_res.get("ig_skipped"):
+                        results_msg.append(f"ℹ️ Instagram Skipped: {meta_res['ig_skipped']}")
+                except Exception as e:
+                    results_msg.append(f"❌ Meta Upload Error: {e}")
+
+            send_tg_message("\n\n".join(results_msg))
+            return
+
+        if data == "modify_req":
             answer_callback(cb_id, "മാറ്റങ്ങൾ ടൈപ്പ് ചെയ്ത് അയക്കുക")
             send_tg_message("✏️ എന്തൊക്കെ മാറ്റങ്ങളാണ് വേണ്ടതെന്ന് Modify: ... എന്ന് തുടങ്ങി ടൈപ്പ് ചെയ്ത് അയക്കുക.")
         return
@@ -197,12 +281,13 @@ async def process_single_update(upd, state):
     audio_obj = msg.get("audio") or msg.get("voice")
     if audio_obj:
         if not state.get("current_story"):
-            send_tg_message("⚠️ ആദ്യം ഒരു കഥയോ സ്ക്രിപ്റ്റോ അയക്കുക, അതിനുശേഷം ഓഡിയോ അയച്ചാൽ വീഡിയോയിൽ അറ്റാച്ച് ചെയ്യാം.")
+            send_tg_message("⚠️ ആദ്യം ഒരു കഥയോ സ്ക്രിപ്റ്റോ അയക്കുക.")
             return
         send_tg_message("🎙️ പുതിയ ഓഡിയോ ലഭിച്ചു! വീഡിയോ റീ-റെൻഡർ ചെയ്യുന്നു...")
         custom_audio_file = f"{WORK_DIR}/user_custom_audio.mp3"
         download_telegram_file(audio_obj["file_id"], custom_audio_file)
         await build_video_from_story(state["current_story"], custom_audio_path=custom_audio_file, style=active_style)
+        send_publish_menu()
         return
 
     text = msg.get("text", "").strip()
@@ -213,7 +298,10 @@ async def process_single_update(upd, state):
         send_style_menu(active_style)
         return
 
-    # /test or test: <story> -> Uses Edge-TTS only (0 Gemini API calls!)
+    if text.lower() in ["/publish", "/upload", "/approve"]:
+        send_publish_menu()
+        return
+
     if text.lower() == "/test" or text.lower().startswith("/test ") or text.lower().startswith("test:"):
         if text.lower() == "/test":
             test_story = state.get("current_story") or DEFAULT_TEST_STORY
@@ -222,11 +310,12 @@ async def process_single_update(upd, state):
         else:
             test_story = text.split(":", 1)[1].strip() or DEFAULT_TEST_STORY
 
-        send_tg_message(f"🧪 TEST MODE (0 Gemini API calls): Edge-TTS ഓഡിയോയും '{active_style}' വീഡിയോയും നിർമ്മിക്കുന്നു...")
+        send_tg_message(f"🧪 TEST MODE: '{active_style}' വീഡിയോ നിർമ്മിക്കുന്നു...")
         state["current_story"] = test_story
         state["current_title"] = "Malayalam Test Story | @Kuttettan #Shorts"
         save_state(state)
         await build_video_from_story(test_story, style=active_style, test_mode=True)
+        send_publish_menu()
         return
 
     if text in ["1", "2", "3"]:
@@ -237,12 +326,13 @@ async def process_single_update(upd, state):
             state["ideas"] = ideas
 
         chosen = ideas[idx]
-        send_tg_message(f"⏳ '{chosen['title']}' ({active_style}) തയ്യാറാക്കുന്നു (1-2 മിനിറ്റ്)...")
+        send_tg_message(f"⏳ '{chosen['title']}' ({active_style}) തയ്യാറാക്കുന്നു...")
         full_script = expand_idea_to_script(chosen)
         state["current_story"] = full_script
         state["current_title"] = f"{chosen['title']} | @Kuttettan #Shorts"
         save_state(state)
         await build_video_from_story(full_script, style=active_style)
+        send_publish_menu()
 
     elif text.lower().startswith("modify:"):
         if not state.get("current_story"):
@@ -254,6 +344,7 @@ async def process_single_update(upd, state):
         state["current_story"] = updated_story
         save_state(state)
         await build_video_from_story(updated_story, style=active_style)
+        send_publish_menu()
 
     elif text.lower() in ["/ideas", "ideas", "/start"]:
         send_hourly_ideas()
@@ -266,14 +357,6 @@ async def process_single_update(upd, state):
             ("remotion:", "ricks-clips"),
             ("kerala:", "kerala-puppet"),
             ("puppet:", "kerala-puppet"),
-            ("stick:", "stick-figure"),
-            ("stickman:", "stick-figure"),
-            ("kurzgesagt:", "kurzgesagt"),
-            ("breakdown:", "breakdown"),
-            ("whiteboard:", "breakdown"),
-            ("chalk:", "chalkboard"),
-            ("vintage:", "vintage"),
-            ("dankoe:", "dan-koe")
         ]:
             if text.lower().startswith(prefix):
                 active_style = st_key
@@ -285,6 +368,7 @@ async def process_single_update(upd, state):
         state["current_title"] = "Malayalam Story | @Kuttettan #Shorts"
         save_state(state)
         await build_video_from_story(story_body, style=active_style)
+        send_publish_menu()
 
 
 async def main_poll():
