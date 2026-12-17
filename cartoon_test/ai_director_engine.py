@@ -29,7 +29,7 @@ OUTPUT_VIDEO = "cartoon_test/preview_output.mp4"
 PROJECT_DIR = "cartoon_test/active_2d_short"
 WORK_DIR = "cartoon_test/work"
 CACHE_DIR = "cartoon_test/cache"
-CACHE_VERSION = "v5_ml_caps"
+CACHE_VERSION = "v6_lipsync_rule"
 VOICE = "ml-IN-MidhunNeural"
 FPS = 30
 TG_MAX_VIDEO_BYTES = 49 * 1024 * 1024
@@ -274,7 +274,6 @@ async def build_voice_and_beats(sentences, work_dir):
                 for w in weights:
                     spans.append((acc / total_w * dur, (acc + w) / total_w * dur))
                     acc += w
-            # Use native Malayalam tokens directly for on-screen subtitles!
             words = [(tokens[j], round(t + s, 3), round(t + max(e, s + 0.12), 3))
                      for j, (s, e) in enumerate(spans)]
             beats.append({"name": f"b{i:02d}", "start": round(t, 3), "end": round(t + dur, 3),
@@ -287,7 +286,7 @@ async def build_voice_and_beats(sentences, work_dir):
 
 
 # ----------------------------------------------------------------------------
-# RICKS-CLIPS (3D Remotion Engine — Universal Prop Attachment & ML Captions)
+# RICKS-CLIPS (3D Remotion Engine — Narration Lip-Sync Fix & Prop Attachment)
 # ----------------------------------------------------------------------------
 def timeline_ts(beats, voice_end):
     words, caps = [], []
@@ -300,7 +299,6 @@ def timeline_ts(beats, voice_end):
         last = len(words) - 1
         i = first
         while i <= last:
-            # 1-2 words per caption chunk so long Malayalam words never clip off screen
             w_len = len(words[i][0])
             j = i if (w_len > 14 or i == last) else i + 1
             caps.append([i, j])
@@ -388,15 +386,19 @@ Each beat name is exactly the key you must use. Beat text is the Malayalam sente
 ## HARD RULES
 1. Build the scene that the Malayalam beat texts describe: the setting, the people, the props and their actions. Invent details that follow the story; no English text in the scene.
 2. stage.ts: export TOTAL, shotAt, stage and type Stage exactly as in the example (02_mritak/stage.ts). Every Stage object returned by stage(f) MUST ALWAYS include `people: [...]` AND `cars: []` (even when there are no cars, `cars` MUST be an empty array `[]`, never undefined!), plus any required kit fields from `staging.ts`, with at least 1-2 visible characters in `people` standing on the floor (`y: 0`, `z` around `0` to `-2`) facing the camera. Switch on shotAt(f).name, using ONLY the beat names listed above.
-3. UNIVERSAL PROP ATTACHMENT RULE (NEVER FLOAT PROPS IN MID-AIR):
+3. NARRATION vs DIALOGUE LIP-SYNC RULE (CRITICAL):
+   - Most beats are **narrator voiceover** (third-person narration describing actions/events), NOT a character speaking directly!
+   - During **narration beats** (any sentence without direct spoken character dialogue in quotes `"` / `“`), keep ALL characters' mouths CLOSED (`talk: false` / `talk: 0` / `speaking: false` — do NOT animate mouth movement during narration!). Use natural eye blinks, head nods, facial expressions (`expr`), and hand gestures (`act`) instead.
+   - ONLY set `talk: true` (mouth moving) on the single specific character who is **directly speaking a quoted dialogue line** (`"..."` / `“...”`)!
+4. UNIVERSAL PROP ATTACHMENT RULE (NEVER FLOAT PROPS IN MID-AIR):
    - Any handheld prop (glass, cup, phone, book, paper, umbrella, stick, money, bag, etc.) MUST be anchored accurately to the character's hand position in `set.tsx`!
    - Compute the prop's world `(x, y, z)` directly from `const hero = stage(f).people[0]` (or whichever character holds it): offset along the character's facing direction (`yaw`) and right shoulder/hand height (`y ≈ 1.05` when resting/talking, `y ≈ 1.48` when raised/lifting, `sideOffset ≈ 0.34` to `0.42`, `forwardOffset ≈ 0.25` to `0.35`).
    - When the prop is supposed to rest on a table/desk/ground, place it flush on the surface (`y = surfaceTopY + propHalfHeight`), NEVER floating above the surface or detached from the hand!
-4. Timing: import SHOT_REAL from './timeline' and use numbers from it (for example SHOT_REAL['b03'] + 0.5). Do NOT use the T() or W() helpers from core/clock.
-5. takes.ts: export PROPS, TAKES, KICKS, WHIPS, FLASHES with the same shapes as the 02_mritak example. Use the beat names above. Every shot must frame the subject with the face inside the frame, no camera inside geometry.
-6. set.tsx: export useSetData, SetBefore and SetAfter with the same signatures as the 02_mritak/set.tsx and 01_example/set.tsx. Do NOT export AUDIO; the bot adds it. Build props with standard Three.js JSX (group, mesh, boxGeometry, cylinderGeometry, planeGeometry, sphereGeometry, meshStandardMaterial), or reuse the india kit if the story is set in India.
-7. Use ONLY identifiers that exist in the source below (character ids like 'lalbihari', 'chacha', 'gramin1'... from charparts; Expr/ActName/Who strings from staging.ts and charparts.ts). Check each one.
-8. Nothing in these files may be an English demo leftover.
+5. Timing: import SHOT_REAL from './timeline' and use numbers from it (for example SHOT_REAL['b03'] + 0.5). Do NOT use the T() or W() helpers from core/clock.
+6. takes.ts: export PROPS, TAKES, KICKS, WHIPS, FLASHES with the same shapes as the 02_mritak example. Use the beat names above. Every shot must frame the subject with the face inside the frame, no camera inside geometry.
+7. set.tsx: export useSetData, SetBefore and SetAfter with the same signatures as the 02_mritak/set.tsx and 01_example/set.tsx. Do NOT export AUDIO; the bot adds it. Build props with standard Three.js JSX (group, mesh, boxGeometry, cylinderGeometry, planeGeometry, sphereGeometry, meshStandardMaterial), or reuse the india kit if the story is set in India.
+8. Use ONLY identifiers that exist in the source below (character ids like 'lalbihari', 'chacha', 'gramin1'... from charparts; Expr/ActName/Who strings from staging.ts and charparts.ts). Check each one.
+9. Nothing in these files may be an English demo leftover.
 
 ## SOURCE (full text of the engine and working examples)
 <<CONTEXT>>
@@ -446,7 +448,6 @@ def write_story_workspace(beats, voice_wav, timeline, files):
     shutil.copy(voice_wav, public_voice)
 
 
-# Removed CAPLANG so native Malayalam script subtitles pass gates.ts cleanly
 HARD_KINDS = ("LOGIC", "FLOOR", "CAMIN", "CAMFACE", "CROP", "OCCL", "FGBLOCK",
               "CAMJUMP", "POP", "SNAP", "CAPWORDS", "CAPLEN", "CAPTIME",
               "SFXVOL", "SFXFILE", "SFXTIME", "SFXSTACK")
@@ -458,7 +459,6 @@ def check_story():
                 cwd=CODE_DIR, env=engine_env(), timeout=900)
     out = gates.stdout + gates.stderr
     hard_lines = [ln for ln in out.splitlines() if any(f" {k} " in ln for k in HARD_KINDS)]
-    # Pass if there are no hard geometric/logic failures (ignore CAPLANG for Malayalam script)
     if not hard_lines and ("GATES: PASS" in out or "CAPLANG" in out):
         return []
     detail = "\n".join(hard_lines[:40]) or out[-2500:]
@@ -509,6 +509,10 @@ def plan_scenes_json(story_text, scenes_timing, style):
 You are a Malayalam 2D Animation Director.
 Convert each timed sentence into a visual scene plan matching the exact setting, characters, and actions of the story.
 Return ONLY valid JSON with a `"scenes"` array matching `SCENES_TIMING`.
+
+### LIP-SYNC RULE:
+- During **narration sentences** (no quoted direct dialogue), set `hero_speaking`: `false` and `secondary_speaking`: `false` so mouths stay closed!
+- Set `speaking: true` ONLY when that character is directly speaking quoted dialogue (`"..."`).
 
 ### OPTIONS:
 - `setting`: `"kerala_village"` | `"classroom"` | `"tea_shop"` | `"wedding_stage"` | `"home_interior"` | `"rainy_evening"` | `"ocean_beach"` | `"sky_clouds"`
