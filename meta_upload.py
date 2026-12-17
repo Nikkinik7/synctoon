@@ -85,6 +85,79 @@ def resolve_caption(payload: dict) -> str:
     return "Chembarathi #malayalam #reels"
 
 
+def trim_ig_caption(caption: str, max_len: int = 2000) -> str:
+    text = (caption or "").strip()
+    default_tags = "#malayalam #reels"
+    if not text:
+        return f"Chembarathi {default_tags}"[:max_len]
+
+    if len(text) <= max_len:
+        return text
+
+    # Extract all hashtags while preserving their exact order
+    hashtags = re.findall(r"#[^\s#]+", text)
+    # Remove hashtags from body so we can trim preceding paragraphs cleanly
+    body_without_tags = re.sub(r"#[^\s#]+", "", text)
+    # Collapse extra blank lines left behind after removing hashtags
+    body_without_tags = re.sub(r"\n{3,}", "\n\n", body_without_tags).strip()
+
+    if not hashtags:
+        cut = body_without_tags[: max_len - 3].rsplit(" ", 1)[0].strip()
+        return f"{cut or body_without_tags[: max_len - 3].strip()}..."
+
+    tag_block = " ".join(hashtags).strip()
+
+    # Even if hashtags themselves are long, keep all hashtags intact
+    if len(tag_block) >= max_len:
+        return tag_block
+
+    separator = "\n\n"
+    available_for_body = max_len - len(tag_block) - len(separator)
+
+    if available_for_body <= 0:
+        return tag_block
+
+    if len(body_without_tags) <= available_for_body:
+        combined = f"{body_without_tags}{separator}{tag_block}".strip()
+        return combined if len(combined) <= max_len else tag_block
+
+    # Trim preceding paragraphs from the end first to keep complete paragraphs/sentences
+    paragraphs = [p.strip() for p in body_without_tags.split("\n\n") if p.strip()]
+    kept_paragraphs = []
+    for para in paragraphs:
+        candidate_body = "\n\n".join(kept_paragraphs + [para])
+        if len(candidate_body) <= available_for_body:
+            kept_paragraphs.append(para)
+        else:
+            break
+
+    if kept_paragraphs:
+        final_body = "\n\n".join(kept_paragraphs).strip()
+    else:
+        # Single paragraph longer than available space -> trim cleanly at word boundary
+        cut_limit = max(0, available_for_body - 3)
+        trimmed = body_without_tags[:cut_limit].rsplit(" ", 1)[0].strip()
+        if not trimmed:
+            trimmed = body_without_tags[:cut_limit].strip()
+        final_body = f"{trimmed}...".strip() if trimmed else ""
+
+    if final_body:
+        result = f"{final_body}{separator}{tag_block}"
+    else:
+        result = tag_block
+
+    # Final safety guard to guarantee total length (including hashtags) <= max_len
+    if len(result) > max_len:
+        excess = len(result) - max_len
+        if final_body and len(final_body) > excess:
+            final_body = final_body[: len(final_body) - excess].strip()
+            result = f"{final_body}{separator}{tag_block}".strip()
+        if len(result) > max_len:
+            result = tag_block
+
+    return result
+
+
 def extract_gdrive_file_id(url: str) -> str | None:
     patterns = [
         r"/file/d/([a-zA-Z0-9_-]+)",
@@ -295,6 +368,7 @@ def upload_to_facebook_reel(
 def upload_to_instagram_reel(
     ig_user_id: str, page_token: str, public_video_url: str, caption: str, api_version: str = ""
 ) -> str:
+    safe_caption = trim_ig_caption(caption, max_len=2000)
     base = graph_base_url(api_version)
     create_url = f"{base}/{ig_user_id}/media"
     create_resp = requests.post(
@@ -302,7 +376,7 @@ def upload_to_instagram_reel(
         data={
             "media_type": "REELS",
             "video_url": public_video_url,
-            "caption": caption,
+            "caption": safe_caption,
             "access_token": page_token,
         },
         timeout=60,
