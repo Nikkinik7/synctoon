@@ -31,10 +31,11 @@ jobs:
         with:
           node-version: '22'
 
-      - name: Install FFmpeg & Fonts
+      - name: Install FFmpeg & Malayalam Fonts
         run: |
           sudo apt-get update
           sudo apt-get install -y ffmpeg fonts-noto-core
+          sudo fc-cache -fv
 
       - name: Install Python & Playwright Libraries
         run: |
@@ -42,6 +43,14 @@ jobs:
           pip install pillow numpy edge-tts requests
           npm install -g playwright
           npx playwright install --with-deps chromium
+
+      - name: Cache Rick's Clips node_modules
+        uses: actions/cache@v4
+        with:
+          path: cartoon_test/ricks-clips/code/node_modules
+          key: ricks-node-${{ hashFiles('cartoon_test/ricks-clips/code/package-lock.json') }}
+          restore-keys: |
+            ricks-node-
 
       - name: Ensure Rick's Clips Dependencies
         run: |
@@ -86,7 +95,7 @@ jobs:
         run: |
           git config user.name "github-actions[bot]"
           git config user.email "github-actions[bot]@users.noreply.github.com"
-          git pull --rebase || true
           git add cartoon_test/bot_state.json cartoon_test/preview_output.mp4 cartoon_test/cache/ || true
           git commit -m "Update cartoon bot state, cache and preview" || echo "No changes to commit"
+          git pull --rebase --autostash || true
           git push || echo "Nothing to push"
