@@ -77,7 +77,6 @@ def resolve_video_source(payload: dict) -> str:
 
 
 def resolve_raw_seo_text(payload: dict) -> str:
-    # 1. Check .md file first if provided
     md_path = os.getenv("SEO_MD_PATH", "").strip() or str(payload.get("seo_md_path") or "").strip()
     if md_path and pathlib.Path(md_path).is_file():
         try:
@@ -87,7 +86,6 @@ def resolve_raw_seo_text(payload: dict) -> str:
         except Exception as exc:
             print(f"Failed to read SEO_MD_PATH ({md_path}): {exc}")
 
-    # 2. Otherwise fall back to caption / payload text
     candidates = [
         os.getenv("REEL_CAPTION", ""),
         str(payload.get("caption") or ""),
@@ -125,7 +123,6 @@ def get_gemini_keys() -> list[str]:
 
 def fallback_clean_caption(raw_text: str, max_tags: int = 8) -> str:
     text = raw_text or ""
-    # Remove markdown headings and common English label prefixes
     lines = []
     skip_section = False
     for line in text.splitlines():
@@ -145,7 +142,6 @@ def fallback_clean_caption(raw_text: str, max_tags: int = 8) -> str:
 
     merged = "\n".join(lines).strip() or text.strip()
     hashtags = re.findall(r"#[^\s#]+", merged)
-    # Deduplicate hashtags preserving order
     unique_tags = []
     seen = set()
     for t in hashtags:
@@ -163,11 +159,6 @@ def fallback_clean_caption(raw_text: str, max_tags: int = 8) -> str:
 
 
 def generate_platform_captions(raw_text: str) -> tuple[str, str, str]:
-    """
-    Uses Gemini AI to read the raw caption or .md file and produce:
-      (facebook_caption, instagram_caption, first_comment)
-    Clean, platform-specific, no English section headings, no hashtag spam.
-    """
     keys = get_gemini_keys()
     if not genai or not keys:
         print("Gemini unavailable; using fallback caption cleaner.")
@@ -535,7 +526,9 @@ def upload_to_instagram_reel(
         raise RuntimeError(f"Instagram creation_id missing: {create_data}")
 
     status_url = f"{base}/{creation_id}"
-    for _ in range(30):
+    finished = False
+    last_status_data = {}
+    for attempt in range(60):
         time.sleep(5)
         st_resp = requests.get(
             status_url,
@@ -543,23 +536,47 @@ def upload_to_instagram_reel(
             timeout=30,
         )
         st_data = handle_meta_response("Instagram Reel Status", st_resp)
-        code = st_data.get("status_code")
+        last_status_data = st_data
+        code = (st_data.get("status_code") or "").upper()
+        print(f"IG container {creation_id} poll {attempt + 1}/60: code={code} status={st_data.get('status')}")
+
         if code == "FINISHED":
+            finished = True
             break
-        if code == "ERROR":
-            raise RuntimeError(f"Instagram media processing failed: {st_data}")
+        if code in ("ERROR", "EXPIRED"):
+            raise RuntimeError(f"Instagram media processing failed ({code}): {st_data}")
+
+    if not finished:
+        raise RuntimeError(
+            f"Instagram media did not finish processing in time (container={creation_id}, last={last_status_data})"
+        )
 
     pub_url = f"{base}/{ig_user_id}/media_publish"
-    pub_resp = requests.post(
-        pub_url,
-        data={
-            "creation_id": creation_id,
-            "access_token": page_token,
-        },
-        timeout=60,
-    )
-    pub_data = handle_meta_response("Instagram Reel Publish", pub_resp)
-    return str(pub_data.get("id") or creation_id)
+    last_pub_err = None
+    for pub_attempt in range(4):
+        pub_resp = requests.post(
+            pub_url,
+            data={
+                "creation_id": creation_id,
+                "access_token": page_token,
+            },
+            timeout=60,
+        )
+        try:
+            pub_data = handle_meta_response("Instagram Reel Publish", pub_resp)
+            return str(pub_data.get("id") or creation_id)
+        except RuntimeError as exc:
+            last_pub_err = exc
+            msg = str(exc).lower()
+            if "token expired" in msg:
+                raise
+            if ("media id is not available" in msg or "not ready" in msg) and pub_attempt < 3:
+                print(f"IG publish retry {pub_attempt + 1}/3 after transient error: {exc}")
+                time.sleep(8)
+                continue
+            raise
+
+    raise last_pub_err or RuntimeError("Instagram publish failed")
 
 
 def main() -> None:
