@@ -50,13 +50,15 @@ jobs:
           IG_USER_ID: ${{ secrets.IG_USER_ID }}
         run: python3 -u tg_poller.py
 
-      - name: Save Telegram Offset
+      - name: Save Telegram Offset and Pending Files
         if: always()
         run: |
-          if [ -f .tg_offset.json ]; then
-            git config user.name "github-actions[bot]"
-            git config user.email "github-actions[bot]@users.noreply.github.com"
-            git add .tg_offset.json
-            git commit -m "Update telegram offset" || exit 0
-            git push
-          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "github-actions[bot]@users.noreply.github.com"
+          git add .tg_offset.json
+          git add -f output/pending_upload.json output/pending_seo.md output/pending_thumb.jpg 2>/dev/null || true
+          if [ ! -f output/pending_upload.json ]; then git rm -f --ignore-unmatch output/pending_upload.json || true; fi
+          if [ ! -f output/pending_seo.md ]; then git rm -f --ignore-unmatch output/pending_seo.md || true; fi
+          if [ ! -f output/pending_thumb.jpg ]; then git rm -f --ignore-unmatch output/pending_thumb.jpg || true; fi
+          git commit -m "Update telegram state" || exit 0
+          git push
