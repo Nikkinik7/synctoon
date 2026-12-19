@@ -123,7 +123,15 @@ def try_sync_pending_from_git():
     try:
         subprocess.run(["git", "fetch", "origin"], check=False, timeout=20)
         subprocess.run(
-            ["git", "checkout", "origin/HEAD", "--", "output/pending_upload.json", "output/pending_seo.md", "output/pending_thumb.jpg"],
+            [
+                "git",
+                "checkout",
+                "origin/HEAD",
+                "--",
+                "output/pending_upload.json",
+                "output/pending_seo.md",
+                "output/pending_thumb.jpg",
+            ],
             check=False,
             timeout=20,
         )
@@ -274,9 +282,10 @@ def main():
         return
 
     max_update_id = max(u["update_id"] for u in updates) + 1
-    save_offset(max_update_id)
+    processed_up_to = offset
 
     for upd in updates:
+        upd_id = upd.get("update_id", 0)
         cq = upd.get("callback_query")
         if cq:
             cq_id = cq.get("id")
@@ -293,10 +302,12 @@ def main():
                     )
                     execute_pending_upload(pending_data, target_key)
                 else:
+                    print(f"Pending upload missing for callback target={target_key} chat_id={chat_id}")
                     send_msg(
                         chat_id,
                         "⚠️ കാത്തിരിക്കുന്ന വീഡിയോ/ലിങ്ക് ഒന്നും കണ്ടെത്തിയില്ല. ആദ്യം ലിങ്കോ വീഡിയോയോ അയക്കുക.",
                     )
+            processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
         msg = upd.get("message") or upd.get("edited_message") or {}
@@ -305,6 +316,7 @@ def main():
         caption = (msg.get("caption") or "").strip()
 
         if not chat_id:
+            processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
         if text.lower() in ["hi", "hello", "/start"]:
@@ -314,6 +326,7 @@ def main():
                 "• 1–12 നമ്പർ അയച്ചാൽ സ്ക്രിപ്റ്റ് + ഓഡിയോ + വീഡിയോ പ്രോംപ്റ്റ് കിട്ടും.\n"
                 "• തംബ്‌നെയിൽ ഫോട്ടോ → .md ഫയൽ → വീഡിയോ / Drive ലിങ്ക് അയച്ചാൽ താഴെ ബട്ടണുകൾ വരും; ഏത് പ്ലാറ്റ്‌ഫോമിലേക്ക് വേണമെന്ന് തിരഞ്ഞെടുക്കാം.",
             )
+            processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
         stamp = time.strftime("%Y%m%d_%H%M%S")
@@ -323,10 +336,12 @@ def main():
         if photos:
             best_photo = photos[-1]
             if download_tg_file(best_photo["file_id"], PENDING_THUMB_FILE):
+                print(f"Saved thumbnail -> {PENDING_THUMB_FILE}")
                 send_msg(
                     chat_id,
                     "🖼️ തംബ്‌നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി .md ഫയലോ വീഡിയോ / Drive ലിങ്കോ അയക്കൂ.",
                 )
+            processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
         # 2. .md / .txt SEO ഫയൽ
@@ -335,10 +350,12 @@ def main():
             doc_name = (doc.get("file_name") or "").lower()
             if doc_name.endswith((".md", ".txt")):
                 if download_tg_file(doc["file_id"], PENDING_MD_FILE):
+                    print(f"Saved SEO doc -> {PENDING_MD_FILE}")
                     send_msg(
                         chat_id,
                         f"📄 SEO ഫയൽ ({doc.get('file_name')}) സേവ് ചെയ്തു! ഇനി വീഡിയോ അല്ലെങ്കിൽ Drive ലിങ്ക് അയക്കൂ.",
                     )
+                processed_up_to = max(processed_up_to, upd_id + 1)
                 continue
 
         # 3. Google Drive / Direct Video URL -> Show buttons
@@ -366,12 +383,14 @@ def main():
             PENDING_UPLOAD_FILE.write_text(
                 json.dumps(pending_data, ensure_ascii=False), encoding="utf-8"
             )
+            print(f"Wrote {PENDING_UPLOAD_FILE} for url={raw_url}")
 
             send_msg(
                 chat_id,
                 "🔗 വീഡിയോ ലിങ്ക് സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:",
                 reply_markup=build_target_keyboard(),
             )
+            processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
         # 4. നേരിട്ട് വീഡിയോ -> Show buttons
@@ -398,12 +417,14 @@ def main():
             PENDING_UPLOAD_FILE.write_text(
                 json.dumps(pending_data, ensure_ascii=False), encoding="utf-8"
             )
+            print(f"Wrote {PENDING_UPLOAD_FILE} for file_id={file_id}")
 
             send_msg(
                 chat_id,
                 "📤 വീഡിയോ സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:",
                 reply_markup=build_target_keyboard(),
             )
+            processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
         # 5. സജഷൻ നമ്പർ (1-12) അല്ലെങ്കിൽ കഥ/ടോപ്പിക്ക്
@@ -445,6 +466,10 @@ def main():
             subprocess.run(
                 ["python3", "-u", "scripts/audio_gen.py"], env=child_env, check=True
             )
+
+        processed_up_to = max(processed_up_to, upd_id + 1)
+
+    save_offset(max(processed_up_to, max_update_id))
 
 
 if __name__ == "__main__":
