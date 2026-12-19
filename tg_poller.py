@@ -28,7 +28,10 @@ TARGET_LABELS = {
 def tg_api(method, params=None):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
     if params:
-        payload = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v) for k, v in params.items()}
+        payload = {
+            k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v)
+            for k, v in params.items()
+        }
         data = urllib.parse.urlencode(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data)
     else:
@@ -49,7 +52,10 @@ def send_msg(chat_id, text, reply_markup=None):
 
 def answer_callback(callback_query_id, text=""):
     try:
-        tg_api("answerCallbackQuery", {"callback_query_id": callback_query_id, "text": text[:180]})
+        tg_api(
+            "answerCallbackQuery",
+            {"callback_query_id": callback_query_id, "text": text[:180]},
+        )
     except Exception as e:
         print("Callback answer error:", e)
 
@@ -111,6 +117,21 @@ def run_meta_upload(child_env, video_source, caption, md_path="", targets="fb,ig
         print(f"meta_upload.py exited with status {e.returncode}")
 
 
+def try_sync_pending_from_git():
+    if PENDING_UPLOAD_FILE.exists():
+        return True
+    try:
+        subprocess.run(["git", "fetch", "origin"], check=False, timeout=20)
+        subprocess.run(
+            ["git", "checkout", "origin/HEAD", "--", "output/pending_upload.json", "output/pending_seo.md", "output/pending_thumb.jpg"],
+            check=False,
+            timeout=20,
+        )
+    except Exception as exc:
+        print("Git pending sync error:", exc)
+    return PENDING_UPLOAD_FILE.exists()
+
+
 def execute_pending_upload(pending_data, target_key):
     chat_id = pending_data["chat_id"]
     source_type = pending_data["source_type"]
@@ -133,7 +154,7 @@ def execute_pending_upload(pending_data, target_key):
     yt_mode, meta_targets = target_map.get(target_key, ("yt", "fb,ig"))
     label = TARGET_LABELS.get(target_key, target_key)
 
-    send_msg(chat_id, f"🚀 <b>{label}</b> തിരഞ്ഞെടുത്തു! അപ്‌ലോഡ് ആരംഭിക്കുന്നു...")
+    send_msg(chat_id, f"🚀 {label} തിരഞ്ഞെടുത്തു! അപ്‌ലോഡ് ആരംഭിക്കുന്നു...")
 
     child_env = os.environ.copy()
     child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
@@ -178,7 +199,13 @@ def execute_pending_upload(pending_data, target_key):
         if source_type == "file":
             if download_tg_file(raw_source, local_video_path):
                 video_for_meta = str(local_video_path)
-        run_meta_upload(child_env, video_for_meta, effective_caption, md_path=md_path, targets=meta_targets)
+        run_meta_upload(
+            child_env,
+            video_for_meta,
+            effective_caption,
+            md_path=md_path,
+            targets=meta_targets,
+        )
         if local_video_path.exists():
             local_video_path.unlink(missing_ok=True)
 
@@ -250,7 +277,6 @@ def main():
     save_offset(max_update_id)
 
     for upd in updates:
-        # Handle inline button clicks first
         cq = upd.get("callback_query")
         if cq:
             cq_id = cq.get("id")
@@ -258,12 +284,19 @@ def main():
             chat_id = cq.get("message", {}).get("chat", {}).get("id")
             if data.startswith("target:") and chat_id:
                 target_key = data.split(":", 1)[1]
-                answer_callback(cq_id, f"Selected: {TARGET_LABELS.get(target_key, target_key)}")
-                if PENDING_UPLOAD_FILE.exists():
-                    pending_data = json.loads(PENDING_UPLOAD_FILE.read_text(encoding="utf-8"))
+                answer_callback(
+                    cq_id, f"Selected: {TARGET_LABELS.get(target_key, target_key)}"
+                )
+                if try_sync_pending_from_git():
+                    pending_data = json.loads(
+                        PENDING_UPLOAD_FILE.read_text(encoding="utf-8")
+                    )
                     execute_pending_upload(pending_data, target_key)
                 else:
-                    send_msg(chat_id, "⚠️ കാത്തിരിക്കുന്ന വീഡിയോ/ലിങ്ക് ഒന്നും കണ്ടെത്തിയില്ല. ആദ്യം ലിങ്കോ വീഡിയോയോ അയക്കുക.")
+                    send_msg(
+                        chat_id,
+                        "⚠️ കാത്തിരിക്കുന്ന വീഡിയോ/ലിങ്ക് ഒന്നും കണ്ടെത്തിയില്ല. ആദ്യം ലിങ്കോ വീഡിയോയോ അയക്കുക.",
+                    )
             continue
 
         msg = upd.get("message") or upd.get("edited_message") or {}
@@ -279,7 +312,7 @@ def main():
                 chat_id,
                 "✅ YTReelBot സജീവമാണ്!\n"
                 "• 1–12 നമ്പർ അയച്ചാൽ സ്ക്രിപ്റ്റ് + ഓഡിയോ + വീഡിയോ പ്രോംപ്റ്റ് കിട്ടും.\n"
-                "• തംബ്‌നെയിൽ ഫോട്ടോ → .md ഫയൽ → വീഡിയോ / Drive ലിങ്ക് അയച്ചാൽ താഴെ ബട്ടണുകൾ വരും; ഏത് പ്ലാറ്റ്‌ഫോമിലേക്ക് വേണമെന്ന് തിരഞ്ഞെടുക്കാം."
+                "• തംബ്‌നെയിൽ ഫോട്ടോ → .md ഫയൽ → വീഡിയോ / Drive ലിങ്ക് അയച്ചാൽ താഴെ ബട്ടണുകൾ വരും; ഏത് പ്ലാറ്റ്‌ഫോമിലേക്ക് വേണമെന്ന് തിരഞ്ഞെടുക്കാം.",
             )
             continue
 
@@ -290,7 +323,10 @@ def main():
         if photos:
             best_photo = photos[-1]
             if download_tg_file(best_photo["file_id"], PENDING_THUMB_FILE):
-                send_msg(chat_id, "🖼️ തംബ്‌നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി .md ഫയലോ വീഡിയോ / Drive ലിങ്കോ അയക്കൂ.")
+                send_msg(
+                    chat_id,
+                    "🖼️ തംബ്‌നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി .md ഫയലോ വീഡിയോ / Drive ലിങ്കോ അയക്കൂ.",
+                )
             continue
 
         # 2. .md / .txt SEO ഫയൽ
@@ -299,11 +335,16 @@ def main():
             doc_name = (doc.get("file_name") or "").lower()
             if doc_name.endswith((".md", ".txt")):
                 if download_tg_file(doc["file_id"], PENDING_MD_FILE):
-                    send_msg(chat_id, f"📄 SEO ഫയൽ ({doc.get('file_name')}) സേവ് ചെയ്തു! ഇനി വീഡിയോ അല്ലെങ്കിൽ Drive ലിങ്ക് അയക്കൂ.")
+                    send_msg(
+                        chat_id,
+                        f"📄 SEO ഫയൽ ({doc.get('file_name')}) സേവ് ചെയ്തു! ഇനി വീഡിയോ അല്ലെങ്കിൽ Drive ലിങ്ക് അയക്കൂ.",
+                    )
                 continue
 
         # 3. Google Drive / Direct Video URL -> Show buttons
-        if text and ("drive.google.com" in text or text.startswith(("http://", "https://"))):
+        if text and (
+            "drive.google.com" in text or text.startswith(("http://", "https://"))
+        ):
             parts = text.split(None, 1)
             raw_url = parts[0].strip()
             inline_caption = parts[1].strip() if len(parts) > 1 else ""
@@ -322,7 +363,9 @@ def main():
                 "video_name": f"yt_{stamp}",
             }
             PENDING_UPLOAD_FILE.parent.mkdir(parents=True, exist_ok=True)
-            PENDING_UPLOAD_FILE.write_text(json.dumps(pending_data, ensure_ascii=False), encoding="utf-8")
+            PENDING_UPLOAD_FILE.write_text(
+                json.dumps(pending_data, ensure_ascii=False), encoding="utf-8"
+            )
 
             send_msg(
                 chat_id,
@@ -352,7 +395,9 @@ def main():
                 "video_name": f"yt_{stamp}",
             }
             PENDING_UPLOAD_FILE.parent.mkdir(parents=True, exist_ok=True)
-            PENDING_UPLOAD_FILE.write_text(json.dumps(pending_data, ensure_ascii=False), encoding="utf-8")
+            PENDING_UPLOAD_FILE.write_text(
+                json.dumps(pending_data, ensure_ascii=False), encoding="utf-8"
+            )
 
             send_msg(
                 chat_id,
@@ -372,7 +417,7 @@ def main():
                 send_msg(
                     chat_id,
                     f"🎯 നമ്പർ #{picked['num']} ({category_name}) തിരഞ്ഞെടുത്തു: {topic_text}\n"
-                    f"വോയിസ് ഓവർ സ്ക്രിപ്റ്റും, ഓഡിയോയും, സീൻ-ബൈ-സീൻ വീഡിയോ പ്രോംപ്റ്റും തയ്യാറാക്കുന്നു..."
+                    f"വോയിസ് ഓവർ സ്ക്രിപ്റ്റും, ഓഡിയോയും, സീൻ-ബൈ-സീൻ വീഡിയോ പ്രോംപ്റ്റും തയ്യാറാക്കുന്നു...",
                 )
             else:
                 topic_text = text
@@ -380,7 +425,7 @@ def main():
                 send_msg(
                     chat_id,
                     f"🎧 ടോപ്പിക്ക് ലഭിച്ചു ({len(text)} അക്ഷരങ്ങൾ). "
-                    f"വോയിസ് ഓവർ സ്ക്രിപ്റ്റും, ഓഡിയോയും, വീഡിയോ പ്രോംപ്റ്റും നിർമ്മിക്കുന്നു..."
+                    f"വോയിസ് ഓവർ സ്ക്രിപ്റ്റും, ഓഡിയോയും, വീഡിയോ പ്രോംപ്റ്റും നിർമ്മിക്കുന്നു...",
                 )
 
             video_name = f"tg_story_{stamp}"
@@ -397,7 +442,9 @@ def main():
             child_env["VIDEO_NAME"] = video_name
             child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
 
-            subprocess.run(["python3", "-u", "scripts/audio_gen.py"], env=child_env, check=True)
+            subprocess.run(
+                ["python3", "-u", "scripts/audio_gen.py"], env=child_env, check=True
+            )
 
 
 if __name__ == "__main__":
