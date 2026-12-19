@@ -12,12 +12,24 @@ STATE_FILE = pathlib.Path(".tg_offset.json")
 SUGGESTIONS_FILE = pathlib.Path("output/suggestions.json")
 PENDING_THUMB_FILE = pathlib.Path("output/pending_thumb.jpg")
 PENDING_MD_FILE = pathlib.Path("output/pending_seo.md")
+PENDING_UPLOAD_FILE = pathlib.Path("output/pending_upload.json")
+
+TARGET_LABELS = {
+    "all": "All 3 (YT + FB + IG)",
+    "yt_ig": "YT + IG",
+    "yt_fb": "YT + FB",
+    "fb_ig": "FB + IG",
+    "yt": "YT Only",
+    "fb": "FB Only",
+    "ig": "IG Only",
+}
 
 
 def tg_api(method, params=None):
     url = f"https://api.telegram.org/bot{BOT_TOKEN}/{method}"
     if params:
-        data = urllib.parse.urlencode(params).encode("utf-8")
+        payload = {k: (json.dumps(v, ensure_ascii=False) if isinstance(v, (dict, list)) else v) for k, v in params.items()}
+        data = urllib.parse.urlencode(payload).encode("utf-8")
         req = urllib.request.Request(url, data=data)
     else:
         req = urllib.request.Request(url)
@@ -25,11 +37,41 @@ def tg_api(method, params=None):
         return json.loads(resp.read().decode("utf-8"))
 
 
-def send_msg(chat_id, text):
+def send_msg(chat_id, text, reply_markup=None):
     try:
-        tg_api("sendMessage", {"chat_id": chat_id, "text": text[:3500]})
+        params = {"chat_id": chat_id, "text": text[:3500]}
+        if reply_markup is not None:
+            params["reply_markup"] = reply_markup
+        tg_api("sendMessage", params)
     except Exception as e:
         print("Send error:", e)
+
+
+def answer_callback(callback_query_id, text=""):
+    try:
+        tg_api("answerCallbackQuery", {"callback_query_id": callback_query_id, "text": text[:180]})
+    except Exception as e:
+        print("Callback answer error:", e)
+
+
+def build_target_keyboard():
+    return {
+        "inline_keyboard": [
+            [
+                {"text": "All 3 (YT+FB+IG)", "callback_data": "target:all"},
+            ],
+            [
+                {"text": "YT + IG", "callback_data": "target:yt_ig"},
+                {"text": "YT + FB", "callback_data": "target:yt_fb"},
+                {"text": "FB + IG", "callback_data": "target:fb_ig"},
+            ],
+            [
+                {"text": "YT Only", "callback_data": "target:yt"},
+                {"text": "FB Only", "callback_data": "target:fb"},
+                {"text": "IG Only", "callback_data": "target:ig"},
+            ],
+        ]
+    }
 
 
 def save_offset(next_offset):
@@ -51,7 +93,7 @@ def download_tg_file(file_id, out_path):
     return out_path.exists() and out_path.stat().st_size > 0
 
 
-def run_meta_upload(child_env, video_source, caption, md_path=""):
+def run_meta_upload(child_env, video_source, caption, md_path="", targets="fb,ig"):
     if not pathlib.Path("meta_upload.py").exists():
         print("meta_upload.py not found in repository root; skipping Meta upload.")
         return
@@ -59,6 +101,7 @@ def run_meta_upload(child_env, video_source, caption, md_path=""):
     meta_env = child_env.copy()
     meta_env["VIDEO_SOURCE"] = video_source
     meta_env["REEL_CAPTION"] = caption
+    meta_env["UPLOAD_TARGETS"] = targets
     if md_path:
         meta_env["SEO_MD_PATH"] = md_path
 
@@ -66,6 +109,82 @@ def run_meta_upload(child_env, video_source, caption, md_path=""):
         subprocess.run(["python3", "-u", "meta_upload.py"], env=meta_env, check=True)
     except subprocess.CalledProcessError as e:
         print(f"meta_upload.py exited with status {e.returncode}")
+
+
+def execute_pending_upload(pending_data, target_key):
+    chat_id = pending_data["chat_id"]
+    source_type = pending_data["source_type"]
+    raw_source = pending_data["raw_source"]
+    file_name = pending_data.get("file_name", "video.mp4")
+    effective_caption = pending_data.get("caption", "")
+    thumb_path = pending_data.get("thumbnail_path", "")
+    md_path = pending_data.get("seo_md_path", "")
+    video_name = pending_data.get("video_name", f"yt_{time.strftime('%Y%m%d_%H%M%S')}")
+
+    target_map = {
+        "all": ("yt", "fb,ig"),
+        "yt_ig": ("yt", "ig"),
+        "yt_fb": ("yt", "fb"),
+        "fb_ig": ("", "fb,ig"),
+        "yt": ("yt", ""),
+        "fb": ("", "fb"),
+        "ig": ("", "ig"),
+    }
+    yt_mode, meta_targets = target_map.get(target_key, ("yt", "fb,ig"))
+    label = TARGET_LABELS.get(target_key, target_key)
+
+    send_msg(chat_id, f"🚀 <b>{label}</b> തിരഞ്ഞെടുത്തു! അപ്‌ലോഡ് ആരംഭിക്കുന്നു...")
+
+    child_env = os.environ.copy()
+    child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
+    child_env["CAPTION"] = effective_caption
+    child_env["THUMBNAIL_PATH"] = thumb_path
+    child_env["SEO_MD_PATH"] = md_path
+    child_env["VIDEO_NAME"] = video_name
+
+    local_video_path = pathlib.Path(f"output/{video_name}.mp4")
+    video_for_meta = raw_source
+
+    if source_type == "url":
+        payload = {
+            "video_url": raw_source,
+            "caption": effective_caption,
+            "thumbnail_path": thumb_path,
+            "seo_md_path": md_path,
+            "video_name": video_name,
+            "chat_id": str(chat_id),
+        }
+        child_env["INPUT_VIDEO_URL"] = raw_source
+        child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
+    else:
+        payload = {
+            "file_id": raw_source,
+            "file_name": file_name,
+            "caption": effective_caption,
+            "thumbnail_path": thumb_path,
+            "seo_md_path": md_path,
+            "video_name": video_name,
+            "chat_id": str(chat_id),
+        }
+        child_env["FILE_ID"] = raw_source
+        child_env["FILE_NAME"] = file_name
+        child_env["INPUT_VIDEO_URL"] = raw_source
+        child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
+
+    if yt_mode == "yt":
+        subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
+
+    if meta_targets:
+        if source_type == "file":
+            if download_tg_file(raw_source, local_video_path):
+                video_for_meta = str(local_video_path)
+        run_meta_upload(child_env, video_for_meta, effective_caption, md_path=md_path, targets=meta_targets)
+        if local_video_path.exists():
+            local_video_path.unlink(missing_ok=True)
+
+    for p in (PENDING_THUMB_FILE, PENDING_MD_FILE, PENDING_UPLOAD_FILE):
+        if p.exists():
+            p.unlink(missing_ok=True)
 
 
 def lookup_suggestion_number(text):
@@ -131,6 +250,22 @@ def main():
     save_offset(max_update_id)
 
     for upd in updates:
+        # Handle inline button clicks first
+        cq = upd.get("callback_query")
+        if cq:
+            cq_id = cq.get("id")
+            data = (cq.get("data") or "").strip()
+            chat_id = cq.get("message", {}).get("chat", {}).get("id")
+            if data.startswith("target:") and chat_id:
+                target_key = data.split(":", 1)[1]
+                answer_callback(cq_id, f"Selected: {TARGET_LABELS.get(target_key, target_key)}")
+                if PENDING_UPLOAD_FILE.exists():
+                    pending_data = json.loads(PENDING_UPLOAD_FILE.read_text(encoding="utf-8"))
+                    execute_pending_upload(pending_data, target_key)
+                else:
+                    send_msg(chat_id, "⚠️ കാത്തിരിക്കുന്ന വീഡിയോ/ലിങ്ക് ഒന്നും കണ്ടെത്തിയില്ല. ആദ്യം ലിങ്കോ വീഡിയോയോ അയക്കുക.")
+            continue
+
         msg = upd.get("message") or upd.get("edited_message") or {}
         chat_id = msg.get("chat", {}).get("id")
         text = (msg.get("text") or "").strip()
@@ -142,37 +277,32 @@ def main():
         if text.lower() in ["hi", "hello", "/start"]:
             send_msg(
                 chat_id,
-                "✅ GitHub Direct Poller സജീവമാണ്!\n"
+                "✅ YTReelBot സജീവമാണ്!\n"
                 "• 1–12 നമ്പർ അയച്ചാൽ സ്ക്രിപ്റ്റ് + ഓഡിയോ + വീഡിയോ പ്രോംപ്റ്റ് കിട്ടും.\n"
-                "• തമ്പ്നെയിൽ ഫോട്ടോ → .md ഫയൽ (SEO) → വീഡിയോ / Google Drive ലിങ്ക് അയച്ചാൽ YouTube, Facebook, Instagram എന്നിവയിൽ ഓരോന്നിനും പ്രത്യേകം ഒപ്റ്റിമൈസ് ചെയ്ത് പബ്ലിഷ് ചെയ്യും."
+                "• തംബ്‌നെയിൽ ഫോട്ടോ → .md ഫയൽ → വീഡിയോ / Drive ലിങ്ക് അയച്ചാൽ താഴെ ബട്ടണുകൾ വരും; ഏത് പ്ലാറ്റ്‌ഫോമിലേക്ക് വേണമെന്ന് തിരഞ്ഞെടുക്കാം."
             )
             continue
 
         stamp = time.strftime("%Y%m%d_%H%M%S")
-        child_env = os.environ.copy()
-        child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
 
-        # 1. തമ്പ്നെയിൽ ഫോട്ടോ അയച്ചാൽ -> സേവ് ചെയ്തു വെക്കുന്നു
+        # 1. തംബ്‌നെയിൽ ഫോട്ടോ
         photos = msg.get("photo")
         if photos:
             best_photo = photos[-1]
             if download_tg_file(best_photo["file_id"], PENDING_THUMB_FILE):
-                send_msg(chat_id, "🖼️ തമ്പ്നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി .md ഫയലോ (ഓപ്ഷണൽ) വീഡിയോ / Google Drive ലിങ്കോ അയക്കൂ.")
+                send_msg(chat_id, "🖼️ തംബ്‌നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി .md ഫയലോ വീഡിയോ / Drive ലിങ്കോ അയക്കൂ.")
             continue
 
-        # 2. .md അല്ലെങ്കിൽ .txt SEO ഫയൽ അയച്ചാൽ -> സേവ് ചെയ്തു വെക്കുന്നു
+        # 2. .md / .txt SEO ഫയൽ
         doc = msg.get("document")
         if doc and doc.get("file_id"):
             doc_name = (doc.get("file_name") or "").lower()
             if doc_name.endswith((".md", ".txt")):
                 if download_tg_file(doc["file_id"], PENDING_MD_FILE):
-                    send_msg(
-                        chat_id,
-                        f"📄 SEO ഫയൽ ({doc.get('file_name')}) സേവ് ചെയ്തു! ഇനി വീഡിയോ അല്ലെങ്കിൽ Google Drive ലിങ്ക് അയക്കൂ."
-                    )
+                    send_msg(chat_id, f"📄 SEO ഫയൽ ({doc.get('file_name')}) സേവ് ചെയ്തു! ഇനി വീഡിയോ അല്ലെങ്കിൽ Drive ലിങ്ക് അയക്കൂ.")
                 continue
 
-        # 3. Google Drive / Direct Video URL അയച്ചാൽ -> scripts/yt_upload.py + meta_upload.py
+        # 3. Google Drive / Direct Video URL -> Show buttons
         if text and ("drive.google.com" in text or text.startswith(("http://", "https://"))):
             parts = text.split(None, 1)
             raw_url = parts[0].strip()
@@ -182,81 +312,59 @@ def main():
             effective_caption = inline_caption or md_text
             thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
 
-            source_label = "നിങ്ങളുടെ .md ഫയൽ + SEO" if md_text else ("നിങ്ങളുടെ SEO ക്യാപ്ഷൻ" if inline_caption else "ഓട്ടോമാറ്റിക് SEO")
-            send_msg(chat_id, f"🔗 വീഡിയോ ലിങ്ക് ലഭിച്ചു! {source_label} ഉപയോഗിച്ച് YouTube, Facebook, Instagram എന്നിവയിലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു...")
-
-            video_name = f"yt_{stamp}"
-            payload = {
-                "video_url": raw_url,
+            pending_data = {
+                "chat_id": str(chat_id),
+                "source_type": "url",
+                "raw_source": raw_url,
                 "caption": effective_caption,
                 "thumbnail_path": thumb_path,
                 "seo_md_path": md_path,
-                "video_name": video_name,
-                "chat_id": str(chat_id),
+                "video_name": f"yt_{stamp}",
             }
-            child_env["CAPTION"] = effective_caption
-            child_env["THUMBNAIL_PATH"] = thumb_path
-            child_env["SEO_MD_PATH"] = md_path
-            child_env["VIDEO_NAME"] = video_name
-            child_env["INPUT_VIDEO_URL"] = raw_url
-            child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
+            PENDING_UPLOAD_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PENDING_UPLOAD_FILE.write_text(json.dumps(pending_data, ensure_ascii=False), encoding="utf-8")
 
-            subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
-            run_meta_upload(child_env, raw_url, effective_caption, md_path=md_path)
-
-            if PENDING_THUMB_FILE.exists():
-                PENDING_THUMB_FILE.unlink(missing_ok=True)
-            if PENDING_MD_FILE.exists():
-                PENDING_MD_FILE.unlink(missing_ok=True)
+            send_msg(
+                chat_id,
+                "🔗 വീഡിയോ ലിങ്ക് സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:",
+                reply_markup=build_target_keyboard(),
+            )
             continue
 
-        # 4. നേരിട്ട് വീഡിയോ അയച്ചാൽ (< 20MB) -> scripts/yt_upload.py + meta_upload.py
+        # 4. നേരിട്ട് വീഡിയോ -> Show buttons
         video = msg.get("video") or msg.get("document") or msg.get("animation")
         if video and video.get("file_id"):
             file_id = video["file_id"]
             file_name = video.get("file_name", f"yt_{stamp}.mp4")
-            video_name = f"yt_{stamp}"
             md_text = load_pending_md_text()
             md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
             effective_caption = caption or md_text
             thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
-            local_video_path = pathlib.Path(f"output/{video_name}.mp4")
 
-            source_label = "നിങ്ങളുടെ .md ഫയൽ + SEO" if md_text else ("നിങ്ങളുടെ SEO ക്യാപ്ഷൻ" if caption else "ഓട്ടോമാറ്റിക് SEO")
-            send_msg(chat_id, f"📤 വീഡിയോ ലഭിച്ചു! {source_label} ഉപയോഗിച്ച് YouTube, Facebook, Instagram എന്നിവയിലേക്ക് അപ്‌ലോഡ് ചെയ്യുന്നു...")
-
-            payload = {
-                "file_id": file_id,
+            pending_data = {
+                "chat_id": str(chat_id),
+                "source_type": "file",
+                "raw_source": file_id,
                 "file_name": file_name,
                 "caption": effective_caption,
                 "thumbnail_path": thumb_path,
                 "seo_md_path": md_path,
-                "video_name": video_name,
-                "chat_id": str(chat_id),
+                "video_name": f"yt_{stamp}",
             }
-            child_env["FILE_ID"] = file_id
-            child_env["FILE_NAME"] = file_name
-            child_env["CAPTION"] = effective_caption
-            child_env["THUMBNAIL_PATH"] = thumb_path
-            child_env["SEO_MD_PATH"] = md_path
-            child_env["VIDEO_NAME"] = video_name
-            child_env["INPUT_VIDEO_URL"] = file_id
-            child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
+            PENDING_UPLOAD_FILE.parent.mkdir(parents=True, exist_ok=True)
+            PENDING_UPLOAD_FILE.write_text(json.dumps(pending_data, ensure_ascii=False), encoding="utf-8")
 
-            subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
-
-            if download_tg_file(file_id, local_video_path):
-                run_meta_upload(child_env, str(local_video_path), effective_caption, md_path=md_path)
-                local_video_path.unlink(missing_ok=True)
-
-            if PENDING_THUMB_FILE.exists():
-                PENDING_THUMB_FILE.unlink(missing_ok=True)
-            if PENDING_MD_FILE.exists():
-                PENDING_MD_FILE.unlink(missing_ok=True)
+            send_msg(
+                chat_id,
+                "📤 വീഡിയോ സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:",
+                reply_markup=build_target_keyboard(),
+            )
             continue
 
-        # 5. സജഷൻ നമ്പർ (1-12) അല്ലെങ്കിൽ കഥ/ടോപ്പിക്ക് അയച്ചാൽ -> scripts/audio_gen.py
+        # 5. സജഷൻ നമ്പർ (1-12) അല്ലെങ്കിൽ കഥ/ടോപ്പിക്ക്
         if text:
+            child_env = os.environ.copy()
+            child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
             picked = lookup_suggestion_number(text)
             if picked:
                 topic_text = picked["title"]
