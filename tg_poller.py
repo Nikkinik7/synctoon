@@ -121,20 +121,23 @@ def try_sync_pending_from_git():
     if PENDING_UPLOAD_FILE.exists():
         return True
     try:
-        subprocess.run(["git", "fetch", "origin"], check=False, timeout=20)
-        subprocess.run(
-            [
-                "git",
-                "checkout",
-                "origin/HEAD",
-                "--",
-                "output/pending_upload.json",
-                "output/pending_seo.md",
-                "output/pending_thumb.jpg",
-            ],
-            check=False,
-            timeout=20,
-        )
+        subprocess.run(["git", "fetch", "origin", "main"], check=False, timeout=20)
+        for rel in (
+            "output/pending_upload.json",
+            "output/pending_seo.md",
+            "output/pending_thumb.jpg",
+        ):
+            r = subprocess.run(
+                ["git", "show", f"origin/main:{rel}"],
+                capture_output=True,
+                text=True,
+                timeout=15,
+            )
+            if r.returncode == 0 and r.stdout:
+                out_p = pathlib.Path(rel)
+                out_p.parent.mkdir(parents=True, exist_ok=True)
+                out_p.write_text(r.stdout, encoding="utf-8")
+                print(f"Restored {rel} from origin/main")
     except Exception as exc:
         print("Git pending sync error:", exc)
     return PENDING_UPLOAD_FILE.exists()
@@ -302,7 +305,9 @@ def main():
                     )
                     execute_pending_upload(pending_data, target_key)
                 else:
-                    print(f"Pending upload missing for callback target={target_key} chat_id={chat_id}")
+                    print(
+                        f"Pending upload missing for callback target={target_key} chat_id={chat_id}"
+                    )
                     send_msg(
                         chat_id,
                         "⚠️ കാത്തിരിക്കുന്ന വീഡിയോ/ലിങ്ക് ഒന്നും കണ്ടെത്തിയില്ല. ആദ്യം ലിങ്കോ വീഡിയോയോ അയക്കുക.",
@@ -331,7 +336,6 @@ def main():
 
         stamp = time.strftime("%Y%m%d_%H%M%S")
 
-        # 1. തംബ്‌നെയിൽ ഫോട്ടോ
         photos = msg.get("photo")
         if photos:
             best_photo = photos[-1]
@@ -344,7 +348,6 @@ def main():
             processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
-        # 2. .md / .txt SEO ഫയൽ
         doc = msg.get("document")
         if doc and doc.get("file_id"):
             doc_name = (doc.get("file_name") or "").lower()
@@ -358,7 +361,6 @@ def main():
                 processed_up_to = max(processed_up_to, upd_id + 1)
                 continue
 
-        # 3. Google Drive / Direct Video URL -> Show buttons
         if text and (
             "drive.google.com" in text or text.startswith(("http://", "https://"))
         ):
@@ -367,14 +369,13 @@ def main():
             inline_caption = parts[1].strip() if len(parts) > 1 else ""
             md_text = load_pending_md_text()
             md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
-            effective_caption = inline_caption or md_text
             thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
 
             pending_data = {
                 "chat_id": str(chat_id),
                 "source_type": "url",
                 "raw_source": raw_url,
-                "caption": effective_caption,
+                "caption": inline_caption or md_text,
                 "thumbnail_path": thumb_path,
                 "seo_md_path": md_path,
                 "video_name": f"yt_{stamp}",
@@ -393,14 +394,12 @@ def main():
             processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
-        # 4. നേരിട്ട് വീഡിയോ -> Show buttons
         video = msg.get("video") or msg.get("document") or msg.get("animation")
         if video and video.get("file_id"):
             file_id = video["file_id"]
             file_name = video.get("file_name", f"yt_{stamp}.mp4")
             md_text = load_pending_md_text()
             md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
-            effective_caption = caption or md_text
             thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
 
             pending_data = {
@@ -408,7 +407,7 @@ def main():
                 "source_type": "file",
                 "raw_source": file_id,
                 "file_name": file_name,
-                "caption": effective_caption,
+                "caption": caption or md_text,
                 "thumbnail_path": thumb_path,
                 "seo_md_path": md_path,
                 "video_name": f"yt_{stamp}",
@@ -427,7 +426,6 @@ def main():
             processed_up_to = max(processed_up_to, upd_id + 1)
             continue
 
-        # 5. സജഷൻ നമ്പർ (1-12) അല്ലെങ്കിൽ കഥ/ടോപ്പിക്ക്
         if text:
             child_env = os.environ.copy()
             child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
