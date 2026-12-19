@@ -1,4 +1,5 @@
 import os
+import re
 import json
 import time
 import pathlib
@@ -141,6 +142,44 @@ def try_sync_pending_from_git():
     except Exception as exc:
         print("Git pending sync error:", exc)
     return PENDING_UPLOAD_FILE.exists()
+
+
+def fallback_pending_from_callback(cq, chat_id, stamp):
+    msg_obj = cq.get("message") or {}
+    msg_text = msg_obj.get("text") or ""
+
+    m_url = re.search(r"URL:\s*(https?://\S+)", msg_text)
+    if m_url:
+        raw_url = m_url.group(1).strip()
+        md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
+        thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
+        return {
+            "chat_id": str(chat_id),
+            "source_type": "url",
+            "raw_source": raw_url,
+            "caption": load_pending_md_text(),
+            "thumbnail_path": thumb_path,
+            "seo_md_path": md_path,
+            "video_name": f"yt_{stamp}",
+        }
+
+    m_fid = re.search(r"FILE_ID:\s*(\S+)", msg_text)
+    if m_fid:
+        file_id = m_fid.group(1).strip()
+        md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
+        thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
+        return {
+            "chat_id": str(chat_id),
+            "source_type": "file",
+            "raw_source": file_id,
+            "file_name": f"yt_{stamp}.mp4",
+            "caption": load_pending_md_text(),
+            "thumbnail_path": thumb_path,
+            "seo_md_path": md_path,
+            "video_name": f"yt_{stamp}",
+        }
+
+    return None
 
 
 def execute_pending_upload(pending_data, target_key):
@@ -289,6 +328,7 @@ def main():
 
     for upd in updates:
         upd_id = upd.get("update_id", 0)
+        stamp = time.strftime("%Y%m%d_%H%M%S")
         cq = upd.get("callback_query")
         if cq:
             cq_id = cq.get("id")
@@ -299,10 +339,15 @@ def main():
                 answer_callback(
                     cq_id, f"Selected: {TARGET_LABELS.get(target_key, target_key)}"
                 )
+                pending_data = None
                 if try_sync_pending_from_git():
                     pending_data = json.loads(
                         PENDING_UPLOAD_FILE.read_text(encoding="utf-8")
                     )
+                else:
+                    pending_data = fallback_pending_from_callback(cq, chat_id, stamp)
+
+                if pending_data:
                     execute_pending_upload(pending_data, target_key)
                 else:
                     print(
@@ -333,8 +378,6 @@ def main():
             )
             processed_up_to = max(processed_up_to, upd_id + 1)
             continue
-
-        stamp = time.strftime("%Y%m%d_%H%M%S")
 
         photos = msg.get("photo")
         if photos:
@@ -388,7 +431,7 @@ def main():
 
             send_msg(
                 chat_id,
-                "🔗 വീഡിയോ ലിങ്ക് സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:",
+                f"🔗 വീഡിയോ ലിങ്ക് സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:\nURL: {raw_url}",
                 reply_markup=build_target_keyboard(),
             )
             processed_up_to = max(processed_up_to, upd_id + 1)
@@ -420,7 +463,7 @@ def main():
 
             send_msg(
                 chat_id,
-                "📤 വീഡിയോ സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:",
+                f"📤 വീഡിയോ സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:\nFILE_ID: {file_id}",
                 reply_markup=build_target_keyboard(),
             )
             processed_up_to = max(processed_up_to, upd_id + 1)
