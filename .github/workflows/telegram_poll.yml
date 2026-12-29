@@ -12,7 +12,7 @@ permissions:
 
 concurrency:
   group: telegram-poller-group
-  cancel-in-progress: true
+  cancel-in-progress: false
 
 jobs:
   poll:
@@ -26,6 +26,7 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.11'
+          cache: 'pip'
 
       - name: Install Dependencies
         run: |
