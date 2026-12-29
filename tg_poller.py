@@ -83,10 +83,7 @@ def build_target_keyboard():
 
 def save_offset(next_offset):
     STATE_FILE.write_text(json.dumps({"offset": next_offset}), encoding="utf-8")
-    try:
-        tg_api("getUpdates", {"offset": next_offset, "timeout": 1})
-    except Exception:
-        pass
+    print(f"Saved offset -> {next_offset}")
 
 
 def download_tg_file(file_id, out_path):
@@ -112,10 +109,16 @@ def run_meta_upload(child_env, video_source, caption, md_path="", targets="fb,ig
     if md_path:
         meta_env["SEO_MD_PATH"] = md_path
 
-    try:
-        subprocess.run(["python3", "-u", "meta_upload.py"], env=meta_env, check=True)
-    except subprocess.CalledProcessError as e:
-        print(f"meta_upload.py exited with status {e.returncode}")
+    subprocess.run(["python3", "-u", "meta_upload.py"], env=meta_env, check=True)
+
+
+def load_pending_md_text():
+    if PENDING_MD_FILE.exists():
+        try:
+            return PENDING_MD_FILE.read_text(encoding="utf-8", errors="ignore").strip()
+        except Exception as e:
+            print("Pending MD read error:", e)
+    return ""
 
 
 def try_sync_pending_from_git():
@@ -151,31 +154,27 @@ def fallback_pending_from_callback(cq, chat_id, stamp):
     m_url = re.search(r"URL:\s*(https?://\S+)", msg_text)
     if m_url:
         raw_url = m_url.group(1).strip()
-        md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
-        thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
         return {
             "chat_id": str(chat_id),
             "source_type": "url",
             "raw_source": raw_url,
             "caption": load_pending_md_text(),
-            "thumbnail_path": thumb_path,
-            "seo_md_path": md_path,
+            "thumbnail_path": str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else "",
+            "seo_md_path": str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else "",
             "video_name": f"yt_{stamp}",
         }
 
     m_fid = re.search(r"FILE_ID:\s*(\S+)", msg_text)
     if m_fid:
         file_id = m_fid.group(1).strip()
-        md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
-        thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
         return {
             "chat_id": str(chat_id),
             "source_type": "file",
             "raw_source": file_id,
             "file_name": f"yt_{stamp}.mp4",
             "caption": load_pending_md_text(),
-            "thumbnail_path": thumb_path,
-            "seo_md_path": md_path,
+            "thumbnail_path": str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else "",
+            "seo_md_path": str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else "",
             "video_name": f"yt_{stamp}",
         }
 
@@ -242,20 +241,27 @@ def execute_pending_upload(pending_data, target_key):
         child_env["INPUT_VIDEO_URL"] = raw_source
         child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
 
-    if yt_mode == "yt":
-        subprocess.run(["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True)
+    try:
+        if yt_mode == "yt":
+            subprocess.run(
+                ["python3", "-u", "scripts/yt_upload.py"], env=child_env, check=True
+            )
 
-    if meta_targets:
-        if source_type == "file":
-            if download_tg_file(raw_source, local_video_path):
-                video_for_meta = str(local_video_path)
-        run_meta_upload(
-            child_env,
-            video_for_meta,
-            effective_caption,
-            md_path=md_path,
-            targets=meta_targets,
-        )
+        if meta_targets:
+            if source_type == "file":
+                if download_tg_file(raw_source, local_video_path):
+                    video_for_meta = str(local_video_path)
+            run_meta_upload(
+                child_env,
+                video_for_meta,
+                effective_caption,
+                md_path=md_path,
+                targets=meta_targets,
+            )
+    except Exception as exc:
+        send_msg(chat_id, f"❌ Upload error ({label}): {exc}")
+        raise
+    finally:
         if local_video_path.exists():
             local_video_path.unlink(missing_ok=True)
 
@@ -289,9 +295,15 @@ def fetch_updates_safely(offset):
     except Exception:
         pass
 
+    params = {
+        "offset": offset,
+        "timeout": 3,
+        "allowed_updates": ["message", "edited_message", "callback_query"],
+    }
+
     for attempt in range(3):
         try:
-            return tg_api("getUpdates", {"offset": offset, "timeout": 3})
+            return tg_api("getUpdates", params)
         except urllib.error.HTTPError as e:
             if e.code == 409 and attempt < 2:
                 print(f"409 Conflict detected (attempt {attempt + 1}/3). Waiting 4s...")
@@ -300,40 +312,35 @@ def fetch_updates_safely(offset):
             raise
 
 
-def load_pending_md_text():
-    if PENDING_MD_FILE.exists():
-        try:
-            return PENDING_MD_FILE.read_text(encoding="utf-8", errors="ignore").strip()
-        except Exception as e:
-            print("Pending MD read error:", e)
-    return ""
-
-
 def main():
     offset = 0
     if STATE_FILE.exists():
         try:
-            offset = json.loads(STATE_FILE.read_text(encoding="utf-8")).get("offset", 0)
+            offset = int(json.loads(STATE_FILE.read_text(encoding="utf-8")).get("offset", 0))
         except Exception:
             offset = 0
 
+    print(f"Polling Telegram with offset={offset}")
     res = fetch_updates_safely(offset)
     updates = res.get("result", [])
     if not updates:
         print("No new messages in Telegram.")
         return
 
-    max_update_id = max(u["update_id"] for u in updates) + 1
-    processed_up_to = offset
+    print(f"Received {len(updates)} updates.")
+    next_offset = offset
 
     for upd in updates:
-        upd_id = upd.get("update_id", 0)
+        upd_id = int(upd.get("update_id", 0))
         stamp = time.strftime("%Y%m%d_%H%M%S")
         cq = upd.get("callback_query")
+
         if cq:
             cq_id = cq.get("id")
             data = (cq.get("data") or "").strip()
             chat_id = cq.get("message", {}).get("chat", {}).get("id")
+            print(f"Callback update_id={upd_id} data={data} chat_id={chat_id}")
+
             if data.startswith("target:") and chat_id:
                 target_key = data.split(":", 1)[1]
                 answer_callback(
@@ -350,14 +357,13 @@ def main():
                 if pending_data:
                     execute_pending_upload(pending_data, target_key)
                 else:
-                    print(
-                        f"Pending upload missing for callback target={target_key} chat_id={chat_id}"
-                    )
+                    print(f"Pending upload missing for callback target={target_key}")
                     send_msg(
                         chat_id,
                         "⚠️ കാത്തിരിക്കുന്ന വീഡിയോ/ലിങ്ക് ഒന്നും കണ്ടെത്തിയില്ല. ആദ്യം ലിങ്കോ വീഡിയോയോ അയക്കുക.",
                     )
-            processed_up_to = max(processed_up_to, upd_id + 1)
+            next_offset = max(next_offset, upd_id + 1)
+            save_offset(next_offset)
             continue
 
         msg = upd.get("message") or upd.get("edited_message") or {}
@@ -366,7 +372,8 @@ def main():
         caption = (msg.get("caption") or "").strip()
 
         if not chat_id:
-            processed_up_to = max(processed_up_to, upd_id + 1)
+            next_offset = max(next_offset, upd_id + 1)
+            save_offset(next_offset)
             continue
 
         if text.lower() in ["hi", "hello", "/start"]:
@@ -376,7 +383,8 @@ def main():
                 "• 1–12 നമ്പർ അയച്ചാൽ സ്ക്രിപ്റ്റ് + ഓഡിയോ + വീഡിയോ പ്രോംപ്റ്റ് കിട്ടും.\n"
                 "• തംബ്‌നെയിൽ ഫോട്ടോ → .md ഫയൽ → വീഡിയോ / Drive ലിങ്ക് അയച്ചാൽ താഴെ ബട്ടണുകൾ വരും; ഏത് പ്ലാറ്റ്‌ഫോമിലേക്ക് വേണമെന്ന് തിരഞ്ഞെടുക്കാം.",
             )
-            processed_up_to = max(processed_up_to, upd_id + 1)
+            next_offset = max(next_offset, upd_id + 1)
+            save_offset(next_offset)
             continue
 
         photos = msg.get("photo")
@@ -388,7 +396,8 @@ def main():
                     chat_id,
                     "🖼️ തംബ്‌നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി .md ഫയലോ വീഡിയോ / Drive ലിങ്കോ അയക്കൂ.",
                 )
-            processed_up_to = max(processed_up_to, upd_id + 1)
+            next_offset = max(next_offset, upd_id + 1)
+            save_offset(next_offset)
             continue
 
         doc = msg.get("document")
@@ -401,7 +410,8 @@ def main():
                         chat_id,
                         f"📄 SEO ഫയൽ ({doc.get('file_name')}) സേവ് ചെയ്തു! ഇനി വീഡിയോ അല്ലെങ്കിൽ Drive ലിങ്ക് അയക്കൂ.",
                     )
-                processed_up_to = max(processed_up_to, upd_id + 1)
+                next_offset = max(next_offset, upd_id + 1)
+                save_offset(next_offset)
                 continue
 
         if text and (
@@ -434,7 +444,8 @@ def main():
                 f"🔗 വീഡിയോ ലിങ്ക് സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:\nURL: {raw_url}",
                 reply_markup=build_target_keyboard(),
             )
-            processed_up_to = max(processed_up_to, upd_id + 1)
+            next_offset = max(next_offset, upd_id + 1)
+            save_offset(next_offset)
             continue
 
         video = msg.get("video") or msg.get("document") or msg.get("animation")
@@ -466,7 +477,8 @@ def main():
                 f"📤 വീഡിയോ സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:\nFILE_ID: {file_id}",
                 reply_markup=build_target_keyboard(),
             )
-            processed_up_to = max(processed_up_to, upd_id + 1)
+            next_offset = max(next_offset, upd_id + 1)
+            save_offset(next_offset)
             continue
 
         if text:
@@ -508,9 +520,8 @@ def main():
                 ["python3", "-u", "scripts/audio_gen.py"], env=child_env, check=True
             )
 
-        processed_up_to = max(processed_up_to, upd_id + 1)
-
-    save_offset(max(processed_up_to, max_update_id))
+        next_offset = max(next_offset, upd_id + 1)
+        save_offset(next_offset)
 
 
 if __name__ == "__main__":
