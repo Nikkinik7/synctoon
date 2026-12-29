@@ -14,6 +14,7 @@ SUGGESTIONS_FILE = pathlib.Path("output/suggestions.json")
 PENDING_THUMB_FILE = pathlib.Path("output/pending_thumb.jpg")
 PENDING_MD_FILE = pathlib.Path("output/pending_seo.md")
 PENDING_UPLOAD_FILE = pathlib.Path("output/pending_upload.json")
+PENDING_TARGET_FILE = pathlib.Path("output/pending_target.json")
 
 TARGET_LABELS = {
     "all": "All 3 (YT + FB + IG)",
@@ -121,63 +122,94 @@ def load_pending_md_text():
     return ""
 
 
-def try_sync_pending_from_git():
-    if PENDING_UPLOAD_FILE.exists():
+def try_sync_file_from_git(rel_path):
+    p = pathlib.Path(rel_path)
+    if p.exists():
         return True
     try:
         subprocess.run(["git", "fetch", "origin", "main"], check=False, timeout=20)
-        for rel in (
-            "output/pending_upload.json",
-            "output/pending_seo.md",
-            "output/pending_thumb.jpg",
-        ):
-            r = subprocess.run(
-                ["git", "show", f"origin/main:{rel}"],
-                capture_output=True,
-                text=True,
-                timeout=15,
-            )
-            if r.returncode == 0 and r.stdout:
-                out_p = pathlib.Path(rel)
-                out_p.parent.mkdir(parents=True, exist_ok=True)
-                out_p.write_text(r.stdout, encoding="utf-8")
-                print(f"Restored {rel} from origin/main")
+        r = subprocess.run(
+            ["git", "show", f"origin/main:{rel_path}"],
+            capture_output=True,
+            text=True,
+            timeout=15,
+        )
+        if r.returncode == 0 and r.stdout:
+            p.parent.mkdir(parents=True, exist_ok=True)
+            p.write_text(r.stdout, encoding="utf-8")
+            print(f"Restored {rel_path} from origin/main")
+            return True
     except Exception as exc:
-        print("Git pending sync error:", exc)
-    return PENDING_UPLOAD_FILE.exists()
+        print(f"Git sync error for {rel_path}:", exc)
+    return p.exists()
 
 
-def fallback_pending_from_callback(cq, chat_id, stamp):
-    msg_obj = cq.get("message") or {}
+def save_pending_target(target_key, chat_id, cq=None):
+    msg_obj = (cq or {}).get("message") or {}
     msg_text = msg_obj.get("text") or ""
+    url_match = re.search(r"URL:\s*(https?://\S+)", msg_text)
+    fid_match = re.search(r"FILE_ID:\s*(\S+)", msg_text)
 
-    m_url = re.search(r"URL:\s*(https?://\S+)", msg_text)
-    if m_url:
-        raw_url = m_url.group(1).strip()
-        return {
-            "chat_id": str(chat_id),
-            "source_type": "url",
-            "raw_source": raw_url,
-            "caption": load_pending_md_text(),
-            "thumbnail_path": str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else "",
-            "seo_md_path": str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else "",
-            "video_name": f"yt_{stamp}",
-        }
+    payload = {
+        "target_key": target_key,
+        "chat_id": str(chat_id),
+        "url": url_match.group(1).strip() if url_match else "",
+        "file_id": fid_match.group(1).strip() if fid_match else "",
+        "saved_at": int(time.time()),
+    }
+    PENDING_TARGET_FILE.parent.mkdir(parents=True, exist_ok=True)
+    PENDING_TARGET_FILE.write_text(
+        json.dumps(payload, ensure_ascii=False), encoding="utf-8"
+    )
+    print(f"Saved pending target -> {payload}")
+    return payload
 
-    m_fid = re.search(r"FILE_ID:\s*(\S+)", msg_text)
-    if m_fid:
-        file_id = m_fid.group(1).strip()
-        return {
-            "chat_id": str(chat_id),
-            "source_type": "file",
-            "raw_source": file_id,
-            "file_name": f"yt_{stamp}.mp4",
-            "caption": load_pending_md_text(),
-            "thumbnail_path": str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else "",
-            "seo_md_path": str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else "",
-            "video_name": f"yt_{stamp}",
-        }
 
+def load_pending_target():
+    if try_sync_file_from_git(str(PENDING_TARGET_FILE)):
+        try:
+            return json.loads(PENDING_TARGET_FILE.read_text(encoding="utf-8"))
+        except Exception as e:
+            print("Pending target read error:", e)
+    return None
+
+
+def load_pending_upload(target_info=None, stamp=None):
+    if try_sync_file_from_git(str(PENDING_UPLOAD_FILE)):
+        try:
+            return json.loads(PENDING_UPLOAD_FILE.read_text(encoding="utf-8"))
+        except Exception as e:
+            print("Pending upload read error:", e)
+
+    if target_info:
+        stamp = stamp or time.strftime("%Y%m%d_%H%M%S")
+        chat_id = target_info.get("chat_id", "")
+        raw_url = (target_info.get("url") or "").strip()
+        file_id = (target_info.get("file_id") or "").strip()
+        md_path = str(PENDING_MD_FILE) if try_sync_file_from_git(str(PENDING_MD_FILE)) else ""
+        thumb_path = str(PENDING_THUMB_FILE) if try_sync_file_from_git(str(PENDING_THUMB_FILE)) else ""
+
+        if raw_url:
+            return {
+                "chat_id": str(chat_id),
+                "source_type": "url",
+                "raw_source": raw_url,
+                "caption": load_pending_md_text(),
+                "thumbnail_path": thumb_path,
+                "seo_md_path": md_path,
+                "video_name": f"yt_{stamp}",
+            }
+        if file_id:
+            return {
+                "chat_id": str(chat_id),
+                "source_type": "file",
+                "raw_source": file_id,
+                "file_name": f"yt_{stamp}.mp4",
+                "caption": load_pending_md_text(),
+                "thumbnail_path": thumb_path,
+                "seo_md_path": md_path,
+                "video_name": f"yt_{stamp}",
+            }
     return None
 
 
@@ -265,7 +297,7 @@ def execute_pending_upload(pending_data, target_key):
         if local_video_path.exists():
             local_video_path.unlink(missing_ok=True)
 
-    for p in (PENDING_THUMB_FILE, PENDING_MD_FILE, PENDING_UPLOAD_FILE):
+    for p in (PENDING_THUMB_FILE, PENDING_MD_FILE, PENDING_UPLOAD_FILE, PENDING_TARGET_FILE):
         if p.exists():
             p.unlink(missing_ok=True)
 
@@ -323,205 +355,210 @@ def main():
     print(f"Polling Telegram with offset={offset}")
     res = fetch_updates_safely(offset)
     updates = res.get("result", [])
-    if not updates:
-        print("No new messages in Telegram.")
-        return
-
-    print(f"Received {len(updates)} updates.")
     next_offset = offset
 
-    for upd in updates:
-        upd_id = int(upd.get("update_id", 0))
-        stamp = time.strftime("%Y%m%d_%H%M%S")
-        cq = upd.get("callback_query")
+    if updates:
+        print(f"Received {len(updates)} updates.")
 
-        if cq:
-            cq_id = cq.get("id")
-            data = (cq.get("data") or "").strip()
-            chat_id = cq.get("message", {}).get("chat", {}).get("id")
-            print(f"Callback update_id={upd_id} data={data} chat_id={chat_id}")
+        for upd in updates:
+            upd_id = int(upd.get("update_id", 0))
+            stamp = time.strftime("%Y%m%d_%H%M%S")
+            cq = upd.get("callback_query")
 
-            if data.startswith("target:") and chat_id:
-                target_key = data.split(":", 1)[1]
-                answer_callback(
-                    cq_id, f"Selected: {TARGET_LABELS.get(target_key, target_key)}"
-                )
-                pending_data = None
-                if try_sync_pending_from_git():
-                    pending_data = json.loads(
-                        PENDING_UPLOAD_FILE.read_text(encoding="utf-8")
+            if cq:
+                cq_id = cq.get("id")
+                data = (cq.get("data") or "").strip()
+                chat_id = cq.get("message", {}).get("chat", {}).get("id")
+                print(f"Callback update_id={upd_id} data={data} chat_id={chat_id}")
+
+                if data.startswith("target:") and chat_id:
+                    target_key = data.split(":", 1)[1]
+                    answer_callback(
+                        cq_id, f"Selected: {TARGET_LABELS.get(target_key, target_key)}"
                     )
-                else:
-                    pending_data = fallback_pending_from_callback(cq, chat_id, stamp)
+                    target_info = save_pending_target(target_key, chat_id, cq=cq)
+                    pending_data = load_pending_upload(target_info=target_info, stamp=stamp)
 
-                if pending_data:
-                    execute_pending_upload(pending_data, target_key)
-                else:
-                    print(f"Pending upload missing for callback target={target_key}")
-                    send_msg(
-                        chat_id,
-                        "⚠️ കാത്തിരിക്കുന്ന വീഡിയോ/ലിങ്ക് ഒന്നും കണ്ടെത്തിയില്ല. ആദ്യം ലിങ്കോ വീഡിയോയോ അയക്കുക.",
-                    )
-            next_offset = max(next_offset, upd_id + 1)
-            save_offset(next_offset)
-            continue
+                    if pending_data:
+                        execute_pending_upload(pending_data, target_key)
+                    else:
+                        print("Queued target; waiting for pending_upload.json on next run.")
+                        send_msg(
+                            chat_id,
+                            f"✅ {TARGET_LABELS.get(target_key, target_key)} ക്യൂ ചെയ്തു. വീഡിയോ/ലിങ്ക് റെഡിയാകുമ്പോൾ അപ്‌ലോഡ് തുടങ്ങും.",
+                        )
+                next_offset = max(next_offset, upd_id + 1)
+                save_offset(next_offset)
+                continue
 
-        msg = upd.get("message") or upd.get("edited_message") or {}
-        chat_id = msg.get("chat", {}).get("id")
-        text = (msg.get("text") or "").strip()
-        caption = (msg.get("caption") or "").strip()
+            msg = upd.get("message") or upd.get("edited_message") or {}
+            chat_id = msg.get("chat", {}).get("id")
+            text = (msg.get("text") or "").strip()
+            caption = (msg.get("caption") or "").strip()
 
-        if not chat_id:
-            next_offset = max(next_offset, upd_id + 1)
-            save_offset(next_offset)
-            continue
+            if not chat_id:
+                next_offset = max(next_offset, upd_id + 1)
+                save_offset(next_offset)
+                continue
 
-        if text.lower() in ["hi", "hello", "/start"]:
-            send_msg(
-                chat_id,
-                "✅ YTReelBot സജീവമാണ്!\n"
-                "• 1–12 നമ്പർ അയച്ചാൽ സ്ക്രിപ്റ്റ് + ഓഡിയോ + വീഡിയോ പ്രോംപ്റ്റ് കിട്ടും.\n"
-                "• തംബ്‌നെയിൽ ഫോട്ടോ → .md ഫയൽ → വീഡിയോ / Drive ലിങ്ക് അയച്ചാൽ താഴെ ബട്ടണുകൾ വരും; ഏത് പ്ലാറ്റ്‌ഫോമിലേക്ക് വേണമെന്ന് തിരഞ്ഞെടുക്കാം.",
-            )
-            next_offset = max(next_offset, upd_id + 1)
-            save_offset(next_offset)
-            continue
-
-        photos = msg.get("photo")
-        if photos:
-            best_photo = photos[-1]
-            if download_tg_file(best_photo["file_id"], PENDING_THUMB_FILE):
-                print(f"Saved thumbnail -> {PENDING_THUMB_FILE}")
+            if text.lower() in ["hi", "hello", "/start"]:
                 send_msg(
                     chat_id,
-                    "🖼️ തംബ്‌നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി .md ഫയലോ വീഡിയോ / Drive ലിങ്കോ അയക്കൂ.",
+                    "✅ YTReelBot സജീവമാണ്!\n"
+                    "• 1–12 നമ്പർ അയച്ചാൽ സ്ക്രിപ്റ്റ് + ഓഡിയോ + വീഡിയോ പ്രോംപ്റ്റ് കിട്ടും.\n"
+                    "• തംബ്‌നെയിൽ ഫോട്ടോ → .md ഫയൽ → വീഡിയോ / Drive ലിങ്ക് അയച്ചാൽ താഴെ ബട്ടണുകൾ വരും; ഏത് പ്ലാറ്റ്‌ഫോമിലേക്ക് വേണമെന്ന് തിരഞ്ഞെടുക്കാം.",
                 )
-            next_offset = max(next_offset, upd_id + 1)
-            save_offset(next_offset)
-            continue
+                next_offset = max(next_offset, upd_id + 1)
+                save_offset(next_offset)
+                continue
 
-        doc = msg.get("document")
-        if doc and doc.get("file_id"):
-            doc_name = (doc.get("file_name") or "").lower()
-            if doc_name.endswith((".md", ".txt")):
-                if download_tg_file(doc["file_id"], PENDING_MD_FILE):
-                    print(f"Saved SEO doc -> {PENDING_MD_FILE}")
+            photos = msg.get("photo")
+            if photos:
+                best_photo = photos[-1]
+                if download_tg_file(best_photo["file_id"], PENDING_THUMB_FILE):
+                    print(f"Saved thumbnail -> {PENDING_THUMB_FILE}")
                     send_msg(
                         chat_id,
-                        f"📄 SEO ഫയൽ ({doc.get('file_name')}) സേവ് ചെയ്തു! ഇനി വീഡിയോ അല്ലെങ്കിൽ Drive ലിങ്ക് അയക്കൂ.",
+                        "🖼️ തംബ്‌നെയിൽ ഫോട്ടോ സേവ് ചെയ്തു! ഇനി .md ഫയലോ വീഡിയോ / Drive ലിങ്കോ അയക്കൂ.",
                     )
                 next_offset = max(next_offset, upd_id + 1)
                 save_offset(next_offset)
                 continue
 
-        if text and (
-            "drive.google.com" in text or text.startswith(("http://", "https://"))
-        ):
-            parts = text.split(None, 1)
-            raw_url = parts[0].strip()
-            inline_caption = parts[1].strip() if len(parts) > 1 else ""
-            md_text = load_pending_md_text()
-            md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
-            thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
+            doc = msg.get("document")
+            if doc and doc.get("file_id"):
+                doc_name = (doc.get("file_name") or "").lower()
+                if doc_name.endswith((".md", ".txt")):
+                    if download_tg_file(doc["file_id"], PENDING_MD_FILE):
+                        print(f"Saved SEO doc -> {PENDING_MD_FILE}")
+                        send_msg(
+                            chat_id,
+                            f"📄 SEO ഫയൽ ({doc.get('file_name')}) സേവ് ചെയ്തു! ഇനി വീഡിയോ അല്ലെങ്കിൽ Drive ലിങ്ക് അയക്കൂ.",
+                        )
+                    next_offset = max(next_offset, upd_id + 1)
+                    save_offset(next_offset)
+                    continue
 
-            pending_data = {
-                "chat_id": str(chat_id),
-                "source_type": "url",
-                "raw_source": raw_url,
-                "caption": inline_caption or md_text,
-                "thumbnail_path": thumb_path,
-                "seo_md_path": md_path,
-                "video_name": f"yt_{stamp}",
-            }
-            PENDING_UPLOAD_FILE.parent.mkdir(parents=True, exist_ok=True)
-            PENDING_UPLOAD_FILE.write_text(
-                json.dumps(pending_data, ensure_ascii=False), encoding="utf-8"
-            )
-            print(f"Wrote {PENDING_UPLOAD_FILE} for url={raw_url}")
+            if text and (
+                "drive.google.com" in text or text.startswith(("http://", "https://"))
+            ):
+                parts = text.split(None, 1)
+                raw_url = parts[0].strip()
+                inline_caption = parts[1].strip() if len(parts) > 1 else ""
+                md_text = load_pending_md_text()
+                md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
+                thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
 
-            send_msg(
-                chat_id,
-                f"🔗 വീഡിയോ ലിങ്ക് സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:\nURL: {raw_url}",
-                reply_markup=build_target_keyboard(),
-            )
-            next_offset = max(next_offset, upd_id + 1)
-            save_offset(next_offset)
-            continue
+                pending_data = {
+                    "chat_id": str(chat_id),
+                    "source_type": "url",
+                    "raw_source": raw_url,
+                    "caption": inline_caption or md_text,
+                    "thumbnail_path": thumb_path,
+                    "seo_md_path": md_path,
+                    "video_name": f"yt_{stamp}",
+                }
+                PENDING_UPLOAD_FILE.parent.mkdir(parents=True, exist_ok=True)
+                PENDING_UPLOAD_FILE.write_text(
+                    json.dumps(pending_data, ensure_ascii=False), encoding="utf-8"
+                )
+                print(f"Wrote {PENDING_UPLOAD_FILE} for url={raw_url}")
 
-        video = msg.get("video") or msg.get("document") or msg.get("animation")
-        if video and video.get("file_id"):
-            file_id = video["file_id"]
-            file_name = video.get("file_name", f"yt_{stamp}.mp4")
-            md_text = load_pending_md_text()
-            md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
-            thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
-
-            pending_data = {
-                "chat_id": str(chat_id),
-                "source_type": "file",
-                "raw_source": file_id,
-                "file_name": file_name,
-                "caption": caption or md_text,
-                "thumbnail_path": thumb_path,
-                "seo_md_path": md_path,
-                "video_name": f"yt_{stamp}",
-            }
-            PENDING_UPLOAD_FILE.parent.mkdir(parents=True, exist_ok=True)
-            PENDING_UPLOAD_FILE.write_text(
-                json.dumps(pending_data, ensure_ascii=False), encoding="utf-8"
-            )
-            print(f"Wrote {PENDING_UPLOAD_FILE} for file_id={file_id}")
-
-            send_msg(
-                chat_id,
-                f"📤 വീഡിയോ സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:\nFILE_ID: {file_id}",
-                reply_markup=build_target_keyboard(),
-            )
-            next_offset = max(next_offset, upd_id + 1)
-            save_offset(next_offset)
-            continue
-
-        if text:
-            child_env = os.environ.copy()
-            child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
-            picked = lookup_suggestion_number(text)
-            if picked:
-                topic_text = picked["title"]
-                category_name = picked["category"]
                 send_msg(
                     chat_id,
-                    f"🎯 നമ്പർ #{picked['num']} ({category_name}) തിരഞ്ഞെടുത്തു: {topic_text}\n"
-                    f"വോയിസ് ഓവർ സ്ക്രിപ്റ്റും, ഓഡിയോയും, സീൻ-ബൈ-സീൻ വീഡിയോ പ്രോംപ്റ്റും തയ്യാറാക്കുന്നു...",
+                    f"🔗 വീഡിയോ ലിങ്ക് സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:\nURL: {raw_url}",
+                    reply_markup=build_target_keyboard(),
                 )
-            else:
-                topic_text = text
-                category_name = ""
+                next_offset = max(next_offset, upd_id + 1)
+                save_offset(next_offset)
+                continue
+
+            video = msg.get("video") or msg.get("document") or msg.get("animation")
+            if video and video.get("file_id"):
+                file_id = video["file_id"]
+                file_name = video.get("file_name", f"yt_{stamp}.mp4")
+                md_text = load_pending_md_text()
+                md_path = str(PENDING_MD_FILE) if PENDING_MD_FILE.exists() else ""
+                thumb_path = str(PENDING_THUMB_FILE) if PENDING_THUMB_FILE.exists() else ""
+
+                pending_data = {
+                    "chat_id": str(chat_id),
+                    "source_type": "file",
+                    "raw_source": file_id,
+                    "file_name": file_name,
+                    "caption": caption or md_text,
+                    "thumbnail_path": thumb_path,
+                    "seo_md_path": md_path,
+                    "video_name": f"yt_{stamp}",
+                }
+                PENDING_UPLOAD_FILE.parent.mkdir(parents=True, exist_ok=True)
+                PENDING_UPLOAD_FILE.write_text(
+                    json.dumps(pending_data, ensure_ascii=False), encoding="utf-8"
+                )
+                print(f"Wrote {PENDING_UPLOAD_FILE} for file_id={file_id}")
+
                 send_msg(
                     chat_id,
-                    f"🎧 ടോപ്പിക്ക് ലഭിച്ചു ({len(text)} അക്ഷരങ്ങൾ). "
-                    f"വോയിസ് ഓവർ സ്ക്രിപ്റ്റും, ഓഡിയോയും, വീഡിയോ പ്രോംപ്റ്റും നിർമ്മിക്കുന്നു...",
+                    f"📤 വീഡിയോ സേവ് ചെയ്തു! ഏത് പ്ലാറ്റ്‌ഫോമിലേക്കാണ് പോസ്റ്റ് ചെയ്യേണ്ടതെന്ന് തിരഞ്ഞെടുക്കൂ:\nFILE_ID: {file_id}",
+                    reply_markup=build_target_keyboard(),
+                )
+                next_offset = max(next_offset, upd_id + 1)
+                save_offset(next_offset)
+                continue
+
+            if text:
+                child_env = os.environ.copy()
+                child_env["TELEGRAM_CHAT_ID"] = str(chat_id)
+                picked = lookup_suggestion_number(text)
+                if picked:
+                    topic_text = picked["title"]
+                    category_name = picked["category"]
+                    send_msg(
+                        chat_id,
+                        f"🎯 നമ്പർ #{picked['num']} ({category_name}) തിരഞ്ഞെടുത്തു: {topic_text}\n"
+                        f"വോയിസ് ഓവർ സ്ക്രിപ്റ്റും, ഓഡിയോയും, സീൻ-ബൈ-സീൻ വീഡിയോ പ്രോംപ്റ്റും തയ്യാറാക്കുന്നു...",
+                    )
+                else:
+                    topic_text = text
+                    category_name = ""
+                    send_msg(
+                        chat_id,
+                        f"🎧 ടോപ്പിക്ക് ലഭിച്ചു ({len(text)} അക്ഷരങ്ങൾ). "
+                        f"വോയിസ് ഓവർ സ്ക്രിപ്റ്റും, ഓഡിയോയും, വീഡിയോ പ്രോംപ്റ്റും നിർമ്മിക്കുന്നു...",
+                    )
+
+                video_name = f"tg_story_{stamp}"
+                payload = {
+                    "story": topic_text,
+                    "prompt": topic_text,
+                    "category": category_name,
+                    "video_name": video_name,
+                    "chat_id": str(chat_id),
+                }
+                child_env["STORY_TEXT"] = topic_text
+                child_env["INPUT_TEXT"] = topic_text
+                child_env["TOPIC_CATEGORY"] = category_name
+                child_env["VIDEO_NAME"] = video_name
+                child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
+
+                subprocess.run(
+                    ["python3", "-u", "scripts/audio_gen.py"], env=child_env, check=True
                 )
 
-            video_name = f"tg_story_{stamp}"
-            payload = {
-                "story": topic_text,
-                "prompt": topic_text,
-                "category": category_name,
-                "video_name": video_name,
-                "chat_id": str(chat_id),
-            }
-            child_env["STORY_TEXT"] = topic_text
-            child_env["INPUT_TEXT"] = topic_text
-            child_env["TOPIC_CATEGORY"] = category_name
-            child_env["VIDEO_NAME"] = video_name
-            child_env["EVENT_PAYLOAD"] = json.dumps(payload, ensure_ascii=False)
+            next_offset = max(next_offset, upd_id + 1)
+            save_offset(next_offset)
 
-            subprocess.run(
-                ["python3", "-u", "scripts/audio_gen.py"], env=child_env, check=True
-            )
+    # പുതിയ update ഇല്ലെങ്കിലും, മുൻപ് ക്യൂ ആയ target-ഉം upload-ഉം ഉണ്ടെങ്കിൽ അടുത്ത cron-ൽ അപ്‌ലോഡ് ചെയ്യും
+    target_info = load_pending_target()
+    if target_info and target_info.get("target_key"):
+        pending_data = load_pending_upload(target_info=target_info)
+        if pending_data:
+            print(f"Executing queued target={target_info['target_key']}")
+            execute_pending_upload(pending_data, target_info["target_key"])
+            return
 
-        next_offset = max(next_offset, upd_id + 1)
-        save_offset(next_offset)
+    if not updates:
+        print("No new messages in Telegram.")
 
 
 if __name__ == "__main__":
